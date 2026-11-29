@@ -1,0 +1,12 @@
+# Локальная память DSH и служебные файлы
+.dsh-project-memory/
+
+# Отчёты и секреты (у рантайм-каталога свой .gitignore, этот — на случай копирования)
+reports/
+*.log
+*.pem
+*.key
+*.my.cnf
+.env
+*.tmp
+Thumbs.db
