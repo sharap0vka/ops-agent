@@ -6,16 +6,19 @@
     const { validateServer, flattenNotes } = window.OpsValidate;
 
     const $ = (id) => document.getElementById(id);
+    const nativeApi = window.OpsNative || null;
 
     const state = {
         doc: null,
         fileHandle: null,
         fileName: '',
+        filePath: null,
         text: '',
         hash: '',
         search: '',
         editing: null,
-        toastTimer: null
+        toastTimer: null,
+        native: null
     };
 
     function el(tag, className, text) {
@@ -63,6 +66,14 @@
         return String(hash);
     }
 
+    function shortenPath(filePath) {
+        if (!filePath) return 'файл не выбран';
+        return String(filePath)
+            .split(/[\\/]/)
+            .slice(-2)
+            .join('/');
+    }
+
     /* ---------- открытие и сохранение файла ---------- */
 
     function supportsFileSystemAccess() {
@@ -70,6 +81,15 @@
     }
 
     async function pickFile() {
+        if (nativeApi) {
+            try {
+                const picked = await nativeApi.pickFile();
+                if (picked) await loadNative(picked);
+            } catch (error) {
+                showBanner(`Не удалось выбрать файл: ${error && error.message ? error.message : error}`);
+            }
+            return;
+        }
         if (supportsFileSystemAccess()) {
             try {
                 const [handle] = await window.showOpenFilePicker({
@@ -103,14 +123,40 @@
         event.target.value = '';
     }
 
-    async function applyText(text) {
+    async function applyText(text, hash) {
         state.text = text;
-        state.hash = await hashText(text);
+        state.hash = hash || (await hashText(text));
         state.doc = parse(text);
-        $('file-name').textContent = state.fileName || 'файл не выбран';
-        $('file-name').title = state.fileName;
+        if (state.native) {
+            $('file-name').textContent = shortenPath(state.filePath);
+            $('file-name').title = state.filePath || '';
+        } else {
+            $('file-name').textContent = state.fileName || 'файл не выбран';
+            $('file-name').title = state.fileName;
+        }
         renderBanner();
         renderList();
+    }
+
+    async function loadNative(filePath) {
+        const result = await nativeApi.readInventory(filePath);
+        if (!result.ok) {
+            state.doc = null;
+            state.filePath = null;
+            $('file-name').textContent = shortenPath(filePath);
+            $('file-name').title = filePath;
+            showBanner(`Не удалось прочитать файл: ${result.message}`);
+            renderList();
+            return;
+        }
+        state.filePath = result.path;
+        state.fileName = result.path;
+        await applyText(result.text, result.hash);
+        try {
+            await nativeApi.setConfig({ lastPath: result.path });
+        } catch {
+            /* запомнить путь не критично для работы */
+        }
     }
 
     function renderBanner() {
@@ -347,6 +393,10 @@
         }
 
         const text = serialize(clone);
+        if (nativeApi) {
+            await saveNative(text, name, false);
+            return;
+        }
         const current = await readCurrentFromHandle();
         if (current !== null && (await hashText(current)) !== state.hash) {
             showConflict(clone, text, name);
@@ -365,6 +415,31 @@
         } catch (error) {
             showBanner(`Не удалось сохранить: ${error.message}`);
         }
+    }
+
+    async function saveNative(text, changedName, force) {
+        if (!state.filePath) {
+            showBanner('Сначала откройте файл реестра');
+            return;
+        }
+        const result = await nativeApi.writeInventory({
+            filePath: state.filePath,
+            expectedHash: state.hash,
+            text,
+            force: Boolean(force)
+        });
+        if (result.ok) {
+            hideModal();
+            closeEditor();
+            await applyText(text, result.hash);
+            toast(`Сохранено. Резервная копия: ${shortenPath(result.backupPath)}`);
+            return;
+        }
+        if (result.code === 'CONFLICT') {
+            showConflictNative(text, changedName);
+            return;
+        }
+        showBanner(result.message || 'Не удалось сохранить файл');
     }
 
     function showFormErrors(errors) {
@@ -425,6 +500,31 @@
         );
     }
 
+    function showConflictNative(text, changedName) {
+        showModal(
+            'Файл изменён снаружи',
+            'Реестр изменился после открытия. Перезагрузите файл, чтобы не потерять чужие правки, или перезапишите его своими.',
+            [
+                {
+                    label: 'Перезагрузить',
+                    onClick: async () => {
+                        hideModal();
+                        closeEditor();
+                        if (state.filePath) await loadNative(state.filePath);
+                    }
+                },
+                {
+                    label: 'Перезаписать',
+                    primary: true,
+                    onClick: async () => {
+                        hideModal();
+                        await saveNative(text, changedName, true);
+                    }
+                }
+            ]
+        );
+    }
+
     function showBanner(text) {
         $('banner').textContent = text;
         $('banner').classList.remove('hidden');
@@ -444,7 +544,7 @@
 
     /* ---------- старт ---------- */
 
-    function init() {
+    async function init() {
         $('pick').addEventListener('click', pickFile);
         $('empty-pick').addEventListener('click', pickFile);
         $('file-input').addEventListener('change', loadFromInput);
@@ -469,9 +569,24 @@
             }
         });
 
-        renderList();
+        if (nativeApi) {
+            state.native = nativeApi;
+            try {
+                const info = await nativeApi.init();
+                const lastPath = info && info.config ? info.config.lastPath : null;
+                if (lastPath) await loadNative(lastPath);
+                else renderList();
+            } catch (error) {
+                showBanner(`Не удалось загрузить настройки: ${error && error.message ? error.message : error}`);
+                renderList();
+            }
+        } else {
+            renderList();
+        }
         document.body.dataset.appReady = '1';
     }
 
-    init();
+    init().catch((error) => {
+        showBanner(`Ошибка запуска интерфейса: ${error && error.message ? error.message : error}`);
+    });
 })();

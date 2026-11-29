@@ -33,7 +33,7 @@
 
 1. Изменение продукта оформляется как OpenSpec change: `proposal` → `specs` → `design` (если нужны технические решения) → `tasks` → apply → `validate --strict` → archive.
 2. Новая функциональность с открытым дизайном: сначала обсуждение и дизайн-док, только потом код.
-3. Перед коммитом прогоняй проверки: `bash -n` для `.sh` через Git Bash, `node --test` в `tools/inventory-gui`, `openspec validate --strict`, поиск секретов.
+3. Перед коммитом прогоняй проверки: `bash -n` для `.sh` через Git Bash, `node --test` в `tools/inventory-gui`, `cargo test --manifest-path tools/inventory-gui/src-tauri/Cargo.toml`, `openspec validate --strict`, поиск секретов.
 4. Коммит — на завершённое и проверенное изменение; сообщение объясняет «что и почему».
 5. Не меняй формат переносимого каталога (`ops-agent/`) без change и без обновления спек.
 
@@ -46,6 +46,6 @@
 
 ## 6. Что не переносится на рабочую машину
 
-Переносятся только `ops-agent/` и собранная папка `tools/inventory-gui/dist/OpsAgentInventory-win32-x64/`.
+Переносятся только `ops-agent/` и собранный файл `tools/inventory-gui/dist/OpsAgentInventory.exe`.
 
 Этот файл, `docs/`, `openspec/`, `.agents/`, `.claude/`, `skills-lock.json`, `.dsh-project-memory/` и исходники `tools/` — часть среды разработки и на рабочий ноутбук не копируются.
