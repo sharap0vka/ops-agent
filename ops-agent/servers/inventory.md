@@ -35,10 +35,9 @@
 - Префикс таблиц Bitrix (обычно `b_`):
 - Примечания:
 
-## Пример записи (заменить реальными данными)
+## Серверы
 
 ### example-web01
-
 - Имя (hostname/FQDN): `TODO(user): FQDN сервера`
 - Роли: `TODO(user): web, db`
 - ОС: `TODO(user): CentOS 9 / BitrixVM`

@@ -1,0 +1,18 @@
+{
+  "name": "ops-agent-inventory-gui",
+  "version": "0.1.0",
+  "private": true,
+  "description": "GUI-редактор реестра серверов ops-agent (read-only каталог не меняет)",
+  "main": "main.js",
+  "author": "ops-agent",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "dist": "electron-packager . \"OpsAgentInventory\" --platform=win32 --arch=x64 --out=dist --overwrite --asar --ignore=\"^/dist\" --ignore=\"^/test\""
+  },
+  "devDependencies": {
+    "@electron/packager": "^18.3.0",
+    "electron": "^33.0.0"
+  }
+}

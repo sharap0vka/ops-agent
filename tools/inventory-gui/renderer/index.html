@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
+    <title>ops-agent — Серверы</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+    <aside class="sidebar">
+        <div class="brand">
+            <span class="brand-mark">◈</span>
+            <span class="brand-name">ops-agent</span>
+        </div>
+        <nav class="nav">
+            <div class="nav-item nav-item-active"><span class="ico">▦</span>Серверы</div>
+        </nav>
+        <div class="sidebar-footer">
+            <div class="file-card">
+                <div class="file-label">Реестр</div>
+                <div id="file-name" class="file-name">файл не выбран</div>
+                <button id="pick" class="btn btn-soft btn-block">Выбрать файл</button>
+            </div>
+            <p class="hint">Правка <code>servers/inventory.md</code>. К серверам приложение не подключается.</p>
+        </div>
+    </aside>
+
+    <main class="main">
+        <header class="topbar">
+            <div>
+                <h1>Серверы</h1>
+                <p id="subtitle" class="subtitle">0 серверов</p>
+            </div>
+            <button id="add" class="btn btn-primary">+ Добавить сервер</button>
+        </header>
+
+        <div class="search-row">
+            <input id="search" class="search" type="search" placeholder="Поиск: имя, роль, ОС">
+        </div>
+
+        <div id="banner" class="banner hidden"></div>
+        <section id="list" class="cards"></section>
+
+        <section id="empty" class="empty hidden">
+            <h2>Серверов пока нет</h2>
+            <p>Добавьте первый сервер — он появится в реестре и станет доступен агенту.</p>
+            <button class="btn btn-primary" id="empty-add">+ Добавить сервер</button>
+        </section>
+    </main>
+
+    <aside id="editor" class="editor hidden">
+        <header class="editor-head">
+            <div>
+                <h2 id="editor-title">Новый сервер</h2>
+                <p class="subtitle" id="editor-subtitle">Заполните, что известно; остальное можно отметить как неизвестное</p>
+            </div>
+            <button id="close-editor" class="btn btn-icon" aria-label="Закрыть">✕</button>
+        </header>
+        <div class="editor-body">
+            <div class="field">
+                <label class="field-label" for="f-name">Имя сервера (заголовок записи)</label>
+                <input id="f-name" class="input" spellcheck="false" autocomplete="off">
+                <div class="field-error" id="e-name"></div>
+            </div>
+            <div id="form-groups"></div>
+            <div id="form-errors" class="form-errors"></div>
+        </div>
+        <footer class="editor-foot">
+            <button id="cancel" class="btn btn-soft">Отмена</button>
+            <button id="save" class="btn btn-primary">Сохранить</button>
+        </footer>
+    </aside>
+</div>
+
+<div id="modal" class="modal hidden">
+    <div class="modal-card">
+        <h2 id="modal-title">Внимание</h2>
+        <p id="modal-text"></p>
+        <div class="modal-actions" id="modal-actions"></div>
+    </div>
+</div>
+<div id="toast" class="toast hidden"></div>
+<script src="app.js"></script>
+</body>
+</html>
