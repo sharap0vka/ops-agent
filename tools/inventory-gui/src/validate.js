@@ -12,7 +12,7 @@
      * Возвращает список {field, message}; пустой список — всё хорошо.
      */
 
-    const { FIELDS, ROLES } = Schema;
+    const { FIELDS, ROLES, isTodo } = Schema;
 
     const SECRET_PATTERNS = [
         /password\s*[:=]/i,
@@ -26,7 +26,10 @@
     const VERSION_RE = /(^|\b)(5\.7|8\.0)\b/;
 
     function normalize(value) {
-        return String(value == null ? '' : value).trim().replace(/^`+|`+$/g, '').trim();
+        return String(value == null ? '' : value)
+            .trim()
+            .replace(/^`+|`+$/g, '')
+            .trim();
     }
 
     function isTodoValue(value) {
@@ -34,8 +37,10 @@
     }
 
     function isUnknown(value) {
-        const v = String(value == null ? '' : value).trim();
-        return v === '' || isTodoValue(v);
+        if (value == null) return true;
+        if (Array.isArray(value)) return value.length === 0;
+        const text = String(value).trim();
+        return text === '' || isTodoValue(text);
     }
 
     function validateServer(server, allServers, originalName) {
@@ -57,22 +62,24 @@
             if (duplicate) errors.push({ field: 'name', message: 'Сервер с таким именем уже есть в реестре' });
         }
 
-        const rolesRaw = normalize(fields.roles);
-        if (!isUnknown(rolesRaw)) {
-            const roles = rolesRaw
-                .split(',')
-                .map((role) => role.trim())
-                .filter(Boolean);
-            if (roles.length === 0) {
-                errors.push({ field: 'roles', message: 'Укажите роль из словаря или отметьте поле как неизвестное' });
+        if (server.roles != null && !Array.isArray(server.roles)) {
+            errors.push({ field: 'roles', message: 'Роли должны быть списком' });
+        } else if (Array.isArray(server.roles)) {
+            if (server.roles.length === 0) {
+                errors.push({ field: 'roles', message: 'Укажите роль или отметьте поле как неизвестное' });
             }
-            for (const role of roles) {
-                if (!ROLES.includes(role)) {
+            const seen = new Set();
+            for (const role of server.roles) {
+                const value = normalize(role);
+                if (!ROLES.includes(value)) {
                     errors.push({
                         field: 'roles',
-                        message: `Роль «${role}» не из словаря: ${ROLES.join(', ')}`
+                        message: `Роль «${value}» не из словаря: ${ROLES.join(', ')}`
                     });
+                } else if (seen.has(value)) {
+                    errors.push({ field: 'roles', message: `Роль «${value}» указана дважды` });
                 }
+                seen.add(value);
             }
         }
 
@@ -92,6 +99,7 @@
         }
 
         for (const field of FIELDS) {
+            if (field.kind === 'roles') continue;
             const value = normalize(fields[field.key]);
             if (value === '' || isTodoValue(value)) continue;
             for (const pattern of SECRET_PATTERNS) {
@@ -117,5 +125,21 @@
             .join('; ');
     }
 
-    return { validateServer, isUnknown, isTodoValue, normalize, flattenNotes };
+    function applyTodo(server, fieldKey) {
+        const field = FIELDS.find((item) => item.key === fieldKey);
+        if (!field) return server;
+        if (field.kind === 'roles') server.roles = null;
+        else server.fields[field.key] = Schema.todoFor(field);
+        return server;
+    }
+
+    return {
+        validateServer,
+        isUnknown,
+        isTodoValue,
+        normalize,
+        flattenNotes,
+        applyTodo,
+        SECRET_PATTERNS
+    };
 });

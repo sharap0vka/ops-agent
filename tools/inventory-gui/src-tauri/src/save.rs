@@ -1,4 +1,4 @@
-//! Чтение и безопасная запись реестра: хеш, резервные копии, атомарная замена.
+//! Чтение и безопасная запись файлов каталога: хеш, резервные копии, атомарная замена.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 pub const MAX_BACKUPS: usize = 5;
+pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 pub fn sha256_hex(text: &str) -> String {
     let mut hasher = Sha256::new();
@@ -13,11 +14,30 @@ pub fn sha256_hex(text: &str) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-pub fn read_inventory(path: &Path) -> Result<(String, String), String> {
+fn check_size(path: &Path, size: u64) -> Result<(), String> {
+    if size > MAX_FILE_BYTES {
+        return Err(format!(
+            "файл {} больше {} МиБ",
+            path.display(),
+            MAX_FILE_BYTES / 1024 / 1024
+        ));
+    }
+    Ok(())
+}
+
+pub fn read_file(path: &Path) -> Result<(String, String), String> {
+    let metadata = fs::metadata(path)
+        .map_err(|error| format!("не удалось прочитать {}: {error}", path.display()))?;
+    check_size(path, metadata.len())?;
     let text = fs::read_to_string(path)
         .map_err(|error| format!("не удалось прочитать {}: {error}", path.display()))?;
     let hash = sha256_hex(&text);
     Ok((text, hash))
+}
+
+pub fn read_backup(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path)
+        .map_err(|error| format!("не удалось прочитать резервную копию {}: {error}", path.display()))
 }
 
 fn backup_prefix(path: &Path) -> String {
@@ -65,19 +85,30 @@ fn timestamp() -> String {
 }
 
 pub enum WriteResult {
-    Ok { hash: String, backup_path: PathBuf },
-    Conflict { hash: String },
+    Ok {
+        hash: String,
+        backup_path: PathBuf,
+    },
+    Conflict {
+        hash: String,
+    },
 }
 
-pub fn write_inventory(
+pub fn write_file(
     path: &Path,
     text: &str,
     expected_hash: Option<&str>,
     force: bool,
 ) -> Result<WriteResult, String> {
-    let current = fs::read_to_string(path)
-        .map_err(|error| format!("не удалось прочитать {}: {error}", path.display()))?;
-    let current_hash = sha256_hex(&current);
+    check_size(path, text.len() as u64)?;
+    let exists = path.exists();
+    let current = if exists {
+        fs::read_to_string(path)
+            .map_err(|error| format!("не удалось прочитать {}: {error}", path.display()))?
+    } else {
+        String::new()
+    };
+    let current_hash = if exists { sha256_hex(&current) } else { String::new() };
 
     if !force {
         if let Some(expected) = expected_hash {
@@ -87,14 +118,24 @@ pub fn write_inventory(
         }
     }
 
-    let backup_path = PathBuf::from(format!("{}.bak-{}", path.display(), timestamp()));
-    fs::copy(path, &backup_path)
-        .map_err(|error| format!("не удалось создать резервную копию: {error}"))?;
-    prune_backups(path, MAX_BACKUPS);
+    let backup_path = if exists {
+        let backup = PathBuf::from(format!("{}.bak-{}", path.display(), timestamp()));
+        fs::copy(path, &backup)
+            .map_err(|error| format!("не удалось создать резервную копию: {error}"))?;
+        prune_backups(path, MAX_BACKUPS);
+        backup
+    } else {
+        PathBuf::new()
+    };
 
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".to_string());
     let temp = dir.join(format!(
-        ".inventory.tmp-{}-{}",
+        ".{}.tmp-{}-{}",
+        file_name,
         std::process::id(),
         chrono::Utc::now().timestamp_millis()
     ));
@@ -119,20 +160,20 @@ mod tests {
 
     fn setup(text: &str) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("временный каталог");
-        let file = dir.path().join("inventory.md");
+        let file = dir.path().join("inventory.yaml");
         fs::write(&file, text).expect("исходный файл");
         (dir, file)
     }
 
     fn write_ok(file: &Path, text: &str) -> WriteResult {
-        let (_, hash) = read_inventory(file).expect("чтение перед записью");
-        write_inventory(file, text, Some(&hash), false).expect("запись")
+        let (_, hash) = read_file(file).expect("чтение перед записью");
+        write_file(file, text, Some(&hash), false).expect("запись")
     }
 
     #[test]
     fn reads_text_and_hash() {
         let (_dir, file) = setup("строка");
-        let (text, hash) = read_inventory(&file).expect("чтение");
+        let (text, hash) = read_file(&file).expect("чтение");
         assert_eq!(text, "строка");
         assert_eq!(hash, sha256_hex("строка"));
     }
@@ -140,8 +181,15 @@ mod tests {
     #[test]
     fn missing_file_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("nope.md");
-        assert!(read_inventory(&file).is_err());
+        let file = dir.path().join("nope.yaml");
+        assert!(read_file(&file).is_err());
+    }
+
+    #[test]
+    fn oversized_file_is_rejected() {
+        let (_dir, file) = setup("x");
+        let huge = "x".repeat((MAX_FILE_BYTES + 1) as usize);
+        assert!(write_file(&file, &huge, None, true).is_err());
     }
 
     #[test]
@@ -162,7 +210,7 @@ mod tests {
     fn conflict_does_not_touch_file() {
         let (_dir, file) = setup("старое");
         let stale = sha256_hex("другой текст");
-        match write_inventory(&file, "новое", Some(&stale), false).unwrap() {
+        match write_file(&file, "новое", Some(&stale), false).unwrap() {
             WriteResult::Conflict { hash } => assert_eq!(hash, sha256_hex("старое")),
             WriteResult::Ok { .. } => panic!("ожидался конфликт"),
         }
@@ -173,7 +221,7 @@ mod tests {
     #[test]
     fn force_overwrites_on_conflict() {
         let (_dir, file) = setup("старое");
-        let result = write_inventory(&file, "новое", Some(&sha256_hex("устаревший")), true).unwrap();
+        let result = write_file(&file, "новое", Some(&sha256_hex("устаревший")), true).unwrap();
         assert!(matches!(result, WriteResult::Ok { .. }));
         assert_eq!(fs::read_to_string(&file).unwrap(), "новое");
     }
@@ -186,7 +234,7 @@ mod tests {
             .unwrap()
             .filter_map(|entry| entry.ok())
             .map(|entry| entry.file_name().to_string_lossy().to_string())
-            .filter(|name| name.starts_with(".inventory.tmp-"))
+            .filter(|name| name.contains(".tmp-"))
             .collect();
         assert!(leftovers.is_empty(), "остались временные файлы: {leftovers:?}");
     }
@@ -201,5 +249,28 @@ mod tests {
             }
         }
         assert!(list_backups(&file).len() <= MAX_BACKUPS);
+    }
+
+    #[test]
+    fn creates_missing_file_without_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("new.yaml");
+        match write_file(&file, "version: 1\nservers: []\n", None, false).unwrap() {
+            WriteResult::Ok { backup_path, .. } => assert!(backup_path.as_os_str().is_empty()),
+            WriteResult::Conflict { .. } => panic!("неожиданный конфликт"),
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), "version: 1\nservers: []\n");
+        assert!(list_backups(&file).is_empty());
+    }
+
+    #[test]
+    fn reads_backup_text() {
+        let (_dir, file) = setup("старое");
+        match write_ok(&file, "новое") {
+            WriteResult::Ok { backup_path, .. } => {
+                assert_eq!(read_backup(&backup_path).unwrap(), "старое");
+            }
+            WriteResult::Conflict { .. } => panic!("неожиданный конфликт"),
+        }
     }
 }

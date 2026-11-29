@@ -1,48 +1,88 @@
 (function () {
     'use strict';
 
-    const { FIELDS, GROUPS, ROLES } = window.OpsSchema;
-    const { parse, serialize } = window.OpsMarkdown;
-    const { validateServer, flattenNotes } = window.OpsValidate;
+    const { FIELDS, GROUPS, ROLES, isTodo, todoFor, fieldByKey, emptyServer } = window.OpsSchema;
+    const Yaml = window.OpsYaml;
+    const Validate = window.OpsValidate;
+    const Legacy = window.OpsLegacy;
+    const Checks = window.OpsChecks;
+    const Diff = window.OpsDiff;
+    const Render = window.OpsMarkdownRender;
+    const native = window.OpsNative || null;
+    const browser = !native && window.OpsBrowser ? window.OpsBrowser.createBrowserAdapter() : null;
 
+    const INVENTORY_REL = 'servers/inventory.yaml';
     const $ = (id) => document.getElementById(id);
-    const nativeApi = window.OpsNative || null;
+    const SVG_NS = 'http://www.w3.org/2000/svg';
 
     const state = {
-        doc: null,
+        adapter: null,
+        mode: 'none',
+        root: null,
+        rootLabel: '',
+        scan: null,
+        files: {},
+        hashes: {},
+        mods: {},
+        inventory: null,
+        checks: { issues: [], summary: { errors: 0, warnings: 0, infos: 0 } },
+        route: { name: 'overview', param: null },
+        serverQuery: '',
+        serverFilterTodo: false,
+        editing: null,
+        docSearch: '',
+        docTab: 'preview',
+        docCurrent: null,
+        docEditing: null,
+        checkFilter: 'all',
+        history: { loading: false, loaded: false, items: [], error: null },
+        diagnostics: null,
+        inventoryBackups: [],
         fileHandle: null,
         fileName: '',
-        filePath: null,
-        text: '',
-        hash: '',
-        search: '',
-        editing: null,
+        fileHash: '',
+        palette: { items: [], filtered: [], index: 0, open: false, lastFocus: null },
         toastTimer: null,
-        native: null
+        lastFocus: null,
+        modalOpen: false
     };
 
-    function el(tag, className, text) {
+    /* ---------- DOM ---------- */
+
+    function h(tag, props, ...children) {
         const node = document.createElement(tag);
-        if (className) node.className = className;
-        if (text !== undefined && text !== null) node.textContent = text;
+        if (props) {
+            for (const [key, value] of Object.entries(props)) {
+                if (value === undefined || value === null || value === false) continue;
+                if (key === 'class') node.className = value;
+                else if (key === 'text') node.textContent = value;
+                else if (key === 'dataset') Object.assign(node.dataset, value);
+                else if (key === 'value' && 'value' in node) node.value = value;
+                else if (key === 'innerHTML') node.innerHTML = value;
+                else if (key.startsWith('on') && typeof value === 'function') node.addEventListener(key.slice(2).toLowerCase(), value);
+                else node.setAttribute(key, value === true ? '' : String(value));
+            }
+        }
+        for (const child of children.flat(Infinity)) {
+            if (child === undefined || child === null || child === false) continue;
+            node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+        }
         return node;
     }
 
-    function stripBackticks(value) {
-        return String(value == null ? '' : value).trim().replace(/^`+|`+$/g, '').trim();
+    function icon(name) {
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('class', 'icon');
+        svg.setAttribute('aria-hidden', 'true');
+        const use = document.createElementNS(SVG_NS, 'use');
+        use.setAttribute('href', `#i-${name}`);
+        svg.append(use);
+        return svg;
     }
 
-    function isTodoValue(value) {
-        return /^TODO\(user\)/i.test(stripBackticks(value));
-    }
-
-    function isUnknown(value) {
-        const v = String(value == null ? '' : value).trim();
-        return v === '' || isTodoValue(v);
-    }
-
-    function todoCount(server) {
-        return FIELDS.filter((field) => isUnknown((server.fields || {})[field.key])).length;
+    function clear(node) {
+        while (node.firstChild) node.removeChild(node.firstChild);
+        return node;
     }
 
     function plural(n, one, few, many) {
@@ -53,51 +93,343 @@
         return many;
     }
 
-    async function hashText(text) {
-        if (window.crypto && window.crypto.subtle) {
-            const bytes = new TextEncoder().encode(text);
-            const digest = await window.crypto.subtle.digest('SHA-256', bytes);
-            return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+    function stripTicks(value) {
+        return String(value == null ? '' : value)
+            .trim()
+            .replace(/^`+|`+$/g, '')
+            .trim();
+    }
+
+    function isUnknownValue(value) {
+        if (Array.isArray(value)) return value.length === 0;
+        if (value == null) return true;
+        const text = String(value).trim();
+        return text === '' || isTodo(text);
+    }
+
+    function formatDate(seconds) {
+        if (!seconds) return '—';
+        try {
+            return new Date(seconds * 1000).toLocaleString('ru-RU', {
+                day: '2-digit',
+                month: '2-digit',
+                year: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit'
+            });
+        } catch {
+            return '—';
         }
-        let hash = 0;
-        for (let i = 0; i < text.length; i += 1) {
-            hash = (hash * 31 + text.charCodeAt(i)) | 0;
+    }
+
+    function formatBytes(bytes) {
+        const value = Number(bytes) || 0;
+        if (value < 1024) return `${value} Б`;
+        if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} КБ`;
+        return `${(value / 1024 / 1024).toFixed(1)} МБ`;
+    }
+
+    function kindLabel(kind) {
+        return (
+            {
+                inventory: 'реестр',
+                playbook: 'плейбук',
+                template: 'шаблон',
+                instructions: 'инструкции',
+                readme: 'README'
+            }[kind] || kind
+        );
+    }
+
+    function severityIcon(severity) {
+        return severity === 'error' ? 'alert' : severity === 'warning' ? 'warning' : 'info';
+    }
+
+    function severityLabel(severity) {
+        return severity === 'error' ? 'Ошибка' : severity === 'warning' ? 'Предупреждение' : 'Подсказка';
+    }
+
+    function routeHash(hash) {
+        if (!hash.startsWith('#')) hash = `#/${hash}`;
+        location.hash = hash;
+    }
+
+    function parseHash() {
+        const raw = location.hash.replace(/^#\/?/, '');
+        const parts = raw.split('/').filter(Boolean);
+        const name = parts.shift() || 'overview';
+        return { name, param: parts.length ? decodeURIComponent(parts.join('/')) : null };
+    }
+
+    function setPage(title, subtitle, actions) {
+        $('page-title').textContent = title;
+        $('page-subtitle').textContent = subtitle || '';
+        const box = clear($('topbar-actions'));
+        for (const action of actions || []) box.append(action);
+    }
+
+    function action(label, kind, onClick, iconName, title) {
+        return h(
+            'button',
+            { class: `btn btn-${kind || 'secondary'}`, type: 'button', onclick: onClick, title: title || label, 'aria-label': label },
+            iconName ? icon(iconName) : null,
+            h('span', null, label)
+        );
+    }
+
+    function setActiveNav(name) {
+        for (const item of document.querySelectorAll('.nav-item[data-nav]')) {
+            const active = item.dataset.nav === name || (name === 'servers' && item.dataset.nav === 'servers');
+            item.classList.toggle('active', active);
+            if (active) item.setAttribute('aria-current', 'page');
+            else item.removeAttribute('aria-current');
         }
-        return String(hash);
     }
 
-    function shortenPath(filePath) {
-        if (!filePath) return 'файл не выбран';
-        return String(filePath)
-            .split(/[\\/]/)
-            .slice(-2)
-            .join('/');
+    function viewEmpty(title, text, actions) {
+        return h(
+            'div',
+            { class: 'empty' },
+            icon('folder'),
+            h('h2', null, title),
+            h('p', null, text),
+            actions ? h('div', { class: 'empty-actions' }, actions) : null
+        );
     }
 
-    /* ---------- открытие и сохранение файла ---------- */
-
-    function supportsFileSystemAccess() {
-        return typeof window.showOpenFilePicker === 'function';
+    function banner(text, kind) {
+        return h(
+            'div',
+            { class: `banner${kind === 'error' ? ' error' : ''}` },
+            icon(kind === 'error' ? 'alert' : 'warning'),
+            h('div', null, text)
+        );
     }
 
-    async function pickFile() {
-        if (nativeApi) {
+    function showToast(text) {
+        const node = $('toast');
+        node.textContent = text;
+        node.classList.remove('hidden');
+        clearTimeout(state.toastTimer);
+        state.toastTimer = setTimeout(() => node.classList.add('hidden'), 5000);
+        $('live').textContent = text;
+    }
+
+    function showModal(options) {
+        state.lastFocus = document.activeElement;
+        state.modalOpen = true;
+        $('modal-title').textContent = options.title || 'Внимание';
+        const body = clear($('modal-body'));
+        if (typeof options.body === 'string') body.append(h('p', null, options.body));
+        else if (options.body) body.append(options.body);
+        const actions = clear($('modal-actions'));
+        for (const item of options.actions || []) {
+            const button = h(
+                'button',
+                {
+                    class: `btn btn-${item.kind || 'secondary'}`,
+                    type: 'button',
+                    onclick: () => {
+                        if (item.close !== false) closeModal();
+                        if (item.onClick) item.onClick();
+                    }
+                },
+                item.label
+            );
+            actions.append(button);
+        }
+        $('modal').classList.remove('hidden');
+        const focusable = $('modal').querySelector('button, input, textarea, select, a[href]');
+        if (focusable) focusable.focus();
+    }
+
+    function closeModal() {
+        state.modalOpen = false;
+        $('modal').classList.add('hidden');
+        if (state.lastFocus && typeof state.lastFocus.focus === 'function') state.lastFocus.focus();
+    }
+
+    function showConflict(reload, overwrite) {
+        showModal({
+            title: 'Файл изменён снаружи',
+            body: 'Файл изменился после открытия. Перезагрузите каталог, чтобы не потерять чужие правки, или осознанно перезапишите его.',
+            actions: [
+                { label: 'Перезагрузить', onClick: reload },
+                { label: 'Перезаписать', kind: 'primary', onClick: overwrite }
+            ]
+        });
+    }
+
+    function trapFocus(event) {
+        if (event.key !== 'Tab' || !state.modalOpen) return;
+        const container = $('modal');
+        const nodes = Array.from(
+            container.querySelectorAll('button, input, textarea, select, a[href], [tabindex]:not([tabindex="-1"])')
+        ).filter((node) => !node.disabled);
+        if (nodes.length === 0) return;
+        const first = nodes[0];
+        const last = nodes[nodes.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+        }
+    }
+
+    /* ---------- загрузка каталога ---------- */
+
+    function rootFromLastPath(path) {
+        return String(path || '').replace(/[\\/]servers[\\/]inventory\.(md|yaml)$/i, '');
+    }
+
+    async function boot() {
+        bindEvents();
+        state.route = parseHash();
+        if (window.OpsFixture) {
+            state.adapter = window.OpsFixture.adapter;
+            state.mode = 'native';
+            await loadNative('fixture');
+            document.body.dataset.appReady = '1';
+            return;
+        }
+        if (native) {
+            state.adapter = native;
+            state.mode = 'native';
             try {
-                const picked = await nativeApi.pickFile();
+                const info = await native.init();
+                const config = (info && info.config) || {};
+                if (config.lastRoot) {
+                    await loadNative(config.lastRoot);
+                } else if (config.lastPath) {
+                    await loadNative(rootFromLastPath(config.lastPath));
+                } else {
+                    renderRoute();
+                }
+            } catch (error) {
+                showToast(`Не удалось загрузить настройки: ${error && error.message ? error.message : error}`);
+                renderRoute();
+            }
+        } else if (browser) {
+            state.adapter = browser;
+            state.mode = 'browser';
+            renderRoute();
+        } else {
+            state.mode = 'none';
+            renderRoute();
+        }
+        document.body.dataset.appReady = '1';
+    }
+
+    async function openCatalog() {
+        if (native) {
+            try {
+                const picked = await native.pickCatalog();
                 if (picked) await loadNative(picked);
             } catch (error) {
-                showBanner(`Не удалось выбрать файл: ${error && error.message ? error.message : error}`);
+                showToast(`Не удалось открыть каталог: ${error && error.message ? error.message : error}`);
             }
             return;
         }
-        if (supportsFileSystemAccess()) {
+        if (browser) {
             try {
-                const [handle] = await window.showOpenFilePicker({
-                    types: [{ description: 'Markdown', accept: { 'text/markdown': ['.md'] } }],
-                    multiple: false
-                });
-                await loadHandle(handle);
-                return;
+                const picked = await browser.pickCatalog();
+                if (picked) await loadBrowser(picked);
+            } catch (error) {
+                showToast(`Не удалось открыть каталог: ${error && error.message ? error.message : error}`);
+            }
+            return;
+        }
+        await pickSingleFile();
+    }
+
+    async function loadNative(root) {
+        if (!root) return false;
+        const scan = await state.adapter.scanCatalog(root);
+        if (!scan || scan.ok === false) {
+            showToast(scan && scan.message ? scan.message : 'Не удалось прочитать каталог');
+            return false;
+        }
+        state.root = scan.root;
+        state.rootLabel = scan.name || scan.root;
+        state.scan = scan;
+        await loadFiles(scan);
+        try {
+            await state.adapter.setConfig({ lastRoot: scan.root });
+        } catch {
+            /* не критично */
+        }
+        await afterCatalogLoaded();
+        return true;
+    }
+
+    async function loadBrowser(handle) {
+        if (!handle) return false;
+        const scan = await state.adapter.scanCatalog(handle);
+        if (!scan || scan.ok === false) {
+            showToast(scan && scan.message ? scan.message : 'Не удалось прочитать каталог');
+            return false;
+        }
+        state.root = handle;
+        state.rootLabel = scan.name || handle.name;
+        state.scan = scan;
+        await loadFiles(scan);
+        await afterCatalogLoaded();
+        return true;
+    }
+
+    async function loadFiles(scan) {
+        state.files = {};
+        state.hashes = {};
+        state.mods = {};
+        for (const file of scan.files || []) {
+            const result = await state.adapter.readCatalogFile(state.root, file.rel);
+            if (result && result.ok) {
+                state.files[file.rel] = result.text;
+                state.hashes[file.rel] = result.hash;
+                state.mods[file.rel] = result.modified || file.modified || 0;
+            }
+        }
+        const text = state.files[INVENTORY_REL] || '';
+        state.inventory = text ? Yaml.parse(text) : null;
+        state.checks = Checks.runChecks({ files: state.files, scripts: (scan.scripts || []).map((item) => item.replace(/\\/g, '/')) });
+        state.inventoryBackups = [];
+        try {
+            const backups = await state.adapter.listCatalogBackups(state.root, INVENTORY_REL);
+            if (backups && backups.ok) state.inventoryBackups = backups.backups || [];
+        } catch {
+            /* бэкапы не критичны для загрузки */
+        }
+    }
+
+    async function afterCatalogLoaded() {
+        state.editing = null;
+        state.docEditing = null;
+        updateShell();
+        renderRoute();
+    }
+
+    async function reloadCatalog() {
+        if (!state.root) {
+            renderRoute();
+            return;
+        }
+        if (state.mode === 'native') await loadNative(state.root);
+        else if (state.mode === 'browser') await loadBrowser(state.root);
+    }
+
+    async function pickSingleFile() {
+        if (browser) {
+            try {
+                const picked = await browser.pickInventoryFile();
+                if (picked) {
+                    const result = await browser.readInventoryFile(picked.handle);
+                    if (result.ok) {
+                        applySingleFile(result.text, result.hash, picked.name, picked.handle);
+                        return;
+                    }
+                }
             } catch (error) {
                 if (error && error.name === 'AbortError') return;
             }
@@ -105,488 +437,1603 @@
         $('file-input').click();
     }
 
-    async function loadHandle(handle) {
-        const file = await handle.getFile();
-        const text = await file.text();
-        state.fileHandle = handle;
-        state.fileName = file.name;
-        applyText(text);
-    }
-
-    async function loadFromInput(event) {
+    async function handleFileInput(event) {
         const file = event.target.files && event.target.files[0];
+        event.target.value = '';
         if (!file) return;
         const text = await file.text();
-        state.fileHandle = null;
-        state.fileName = file.name;
-        applyText(text);
-        event.target.value = '';
+        applySingleFile(text, await hashText(text), file.name, null);
     }
 
-    async function applyText(text, hash) {
-        state.text = text;
-        state.hash = hash || (await hashText(text));
-        state.doc = parse(text);
-        if (state.native) {
-            $('file-name').textContent = shortenPath(state.filePath);
-            $('file-name').title = state.filePath || '';
-        } else {
-            $('file-name').textContent = state.fileName || 'файл не выбран';
-            $('file-name').title = state.fileName;
-        }
-        renderBanner();
-        renderList();
+    function applySingleFile(text, hash, name, handle) {
+        state.mode = 'file';
+        state.fileHandle = handle;
+        state.fileName = name || 'inventory.yaml';
+        state.fileHash = hash;
+        state.root = null;
+        state.scan = null;
+        state.files = { [INVENTORY_REL]: text };
+        state.hashes = { [INVENTORY_REL]: hash };
+        state.inventory = Yaml.parse(text);
+        state.checks = Checks.runChecks({ files: state.files, scripts: [] });
+        updateShell();
+        renderRoute();
+        showToast(`Открыт файл: ${state.fileName}`);
     }
 
-    async function loadNative(filePath) {
-        const result = await nativeApi.readInventory(filePath);
-        if (!result.ok) {
-            state.doc = null;
-            state.filePath = null;
-            $('file-name').textContent = shortenPath(filePath);
-            $('file-name').title = filePath;
-            showBanner(`Не удалось прочитать файл: ${result.message}`);
-            renderList();
-            return;
-        }
-        state.filePath = result.path;
-        state.fileName = result.path;
-        await applyText(result.text, result.hash);
-        try {
-            await nativeApi.setConfig({ lastPath: result.path });
-        } catch {
-            /* запомнить путь не критично для работы */
-        }
+    async function hashText(text) {
+        if (window.OpsBrowser) return window.OpsBrowser.hashText(text);
+        let hash = 0;
+        for (let i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) | 0;
+        return String(hash);
     }
 
-    function renderBanner() {
-        const doc = state.doc;
-        if (!doc) return hideBanner();
-        if (doc.missingSection) {
-            return showBanner('В файле нет секции «## Серверы». Добавьте её вручную — приложение файл не переписывает.');
-        }
-        if (doc.duplicateNames.length > 0) {
-            return showBanner(`Повторяющиеся имена серверов: ${doc.duplicateNames.join(', ')}. Исправьте вручную.`);
-        }
-        if (doc.outerServers.length > 0) {
-            return showBanner(
-                `Выше секции «## Серверы» есть записи (${doc.outerServers.join(', ')}): они не редактируются. Перенесите их в секцию вручную.`
-            );
-        }
-        hideBanner();
+    function updateShell() {
+        const servers = state.inventory ? state.inventory.servers.length : 0;
+        const files = (state.scan && state.scan.files) || [];
+        const playbooks = files.filter((file) => file.kind === 'playbook').length;
+        const templates = files.filter((file) => file.kind === 'template').length;
+        $('nav-servers').textContent = servers ? String(servers) : '';
+        $('nav-playbooks').textContent = playbooks ? String(playbooks) : '';
+        $('nav-templates').textContent = templates ? String(templates) : '';
+        $('nav-checks').textContent = state.checks.summary.errors ? String(state.checks.summary.errors) : '';
+        $('catalog-name').textContent = state.rootLabel || state.fileName || 'не открыт';
+        const dot = $('catalog-dot');
+        dot.className = 'catalog-dot';
+        if (state.inventory && state.inventory.issues.length === 0) dot.classList.add('ok');
+        else if (state.root || state.fileName) dot.classList.add('bad');
     }
 
-    async function saveText(text) {
-        if (!state.fileHandle) {
-            const blob = new Blob([text], { type: 'text/markdown' });
-            const url = URL.createObjectURL(blob);
-            const link = el('a');
-            link.href = url;
-            link.download = state.fileName || 'inventory.md';
-            link.click();
-            URL.revokeObjectURL(url);
+    /* ---------- сохранение ---------- */
+
+    async function persistInventory(text, options = {}) {
+        const rel = INVENTORY_REL;
+        if (state.mode === 'file') {
+            if (!state.fileHandle) {
+                downloadText(text, state.fileName || 'inventory.yaml');
+                state.files[rel] = text;
+                state.inventory = Yaml.parse(text);
+                state.checks = Checks.runChecks({ files: state.files, scripts: [] });
+                updateShell();
+                showToast('Файл скачан: проверьте папку загрузок');
+                if (options.onSuccess) options.onSuccess();
+                renderRoute();
+                return true;
+            }
+            const result = await browser.writeInventoryFile(state.fileHandle, text, state.fileHash, Boolean(options.force));
+            if (result.ok) {
+                state.fileHash = result.hash;
+                state.files[rel] = text;
+                state.hashes[rel] = result.hash;
+                state.inventory = Yaml.parse(text);
+                state.checks = Checks.runChecks({ files: state.files, scripts: [] });
+                updateShell();
+                showToast('Сохранено');
+                if (options.onSuccess) options.onSuccess();
+                renderRoute();
+                return true;
+            }
+            if (result.code === 'CONFLICT') {
+                showConflict(reloadCatalog, () => persistInventory(text, Object.assign({}, options, { force: true })));
+                return false;
+            }
+            showToast(result.message || 'Не удалось сохранить');
+            return false;
+        }
+        if (!state.adapter || !state.root) {
+            showToast('Сначала откройте каталог');
+            return false;
+        }
+        const result = await state.adapter.writeCatalogFile({
+            root: state.root,
+            rel,
+            text,
+            expectedHash: state.hashes[rel],
+            force: Boolean(options.force),
+            create: Boolean(options.create)
+        });
+        if (result && result.ok) {
+            state.files[rel] = text;
+            state.hashes[rel] = result.hash;
+            state.inventory = Yaml.parse(text);
+            state.checks = Checks.runChecks({ files: state.files, scripts: (state.scan && state.scan.scripts) || [] });
+            if (state.scan) {
+                const file = state.scan.files.find((item) => item.rel === rel);
+                if (file) {
+                    file.bytes = new Blob([text]).size;
+                    file.modified = Math.floor(Date.now() / 1000);
+                    if (state.inventory && state.inventory.servers.length) file.title = 'Реестр серверов';
+                }
+            }
+            updateShell();
+            showToast(result.backupPath ? `Сохранено. Копия: ${String(result.backupPath).split(/[\\/]/).slice(-1)}` : 'Сохранено');
+            if (options.onSuccess) options.onSuccess();
+            renderRoute();
             return true;
         }
-        const writable = await state.fileHandle.createWritable();
-        await writable.write(text);
-        await writable.close();
-        return true;
+        if (result && result.code === 'CONFLICT') {
+            showConflict(reloadCatalog, () => persistInventory(text, Object.assign({}, options, { force: true })));
+            return false;
+        }
+        showToast((result && result.message) || 'Не удалось сохранить');
+        return false;
     }
 
-    async function readCurrentFromHandle() {
-        if (!state.fileHandle) return null;
-        const file = await state.fileHandle.getFile();
-        return file.text();
+    async function persistDoc(rel, text, options = {}) {
+        if (!state.adapter || !state.root) {
+            showToast('Сначала откройте каталог');
+            return false;
+        }
+        const result = await state.adapter.writeCatalogFile({
+            root: state.root,
+            rel,
+            text,
+            expectedHash: state.hashes[rel],
+            force: Boolean(options.force)
+        });
+        if (result && result.ok) {
+            state.files[rel] = text;
+            state.hashes[rel] = result.hash;
+            state.mods[rel] = Math.floor(Date.now() / 1000);
+            state.checks = Checks.runChecks({ files: state.files, scripts: (state.scan && state.scan.scripts) || [] });
+            updateShell();
+            showToast(result.backupPath ? `Сохранено. Копия: ${String(result.backupPath).split(/[\\/]/).slice(-1)}` : 'Сохранено');
+            if (options.onSuccess) options.onSuccess();
+            renderRoute();
+            return true;
+        }
+        if (result && result.code === 'CONFLICT') {
+            showConflict(reloadCatalog, () => persistDoc(rel, text, Object.assign({}, options, { force: true })));
+            return false;
+        }
+        showToast((result && result.message) || 'Не удалось сохранить');
+        return false;
     }
 
-    /* ---------- список ---------- */
+    function downloadText(text, name) {
+        const blob = new Blob([text], { type: 'application/yaml' });
+        const url = URL.createObjectURL(blob);
+        const link = h('a', { href: url, download: name });
+        link.click();
+        URL.revokeObjectURL(url);
+    }
 
-    function renderList() {
-        const list = $('list');
-        const empty = $('empty');
-        list.textContent = '';
+    /* ---------- маршруты ---------- */
 
-        if (!state.doc) {
-            empty.classList.remove('hidden');
-            $('subtitle').textContent = 'файл не выбран';
+    function renderRoute() {
+        state.route = parseHash();
+        setActiveNav(state.route.name);
+        $('view').scrollTop = 0;
+        if (!state.root && state.mode !== 'file' && state.route.name !== 'settings') {
+            renderOnboarding();
             return;
         }
-
-        const servers = state.doc.servers;
-        const visible = servers.filter(matchesSearch);
-        $('subtitle').textContent = `${servers.length} ${plural(servers.length, 'сервер', 'сервера', 'серверов')}`;
-
-        if (visible.length === 0) {
-            empty.classList.remove('hidden');
-            empty.querySelector('h2').textContent = servers.length === 0 ? 'Серверов пока нет' : 'Ничего не найдено';
-            empty.querySelector('p').textContent =
-                servers.length === 0
-                    ? 'Добавьте первый сервер — он появится в реестре и станет доступен агенту.'
-                    : 'Попробуйте другой запрос.';
-            return;
+        switch (state.route.name) {
+            case 'overview':
+                renderOverview();
+                break;
+            case 'servers':
+                renderServers();
+                break;
+            case 'playbooks':
+                renderDocs('playbook', state.route.param, 'Плейбуки');
+                break;
+            case 'templates':
+                renderDocs('template', state.route.param, 'Шаблоны');
+                break;
+            case 'instructions':
+                renderDocs('instructions', state.route.param || 'RULES.md', 'Инструкции');
+                break;
+            case 'checks':
+                renderChecks();
+                break;
+            case 'history':
+                renderHistory();
+                break;
+            case 'settings':
+                renderSettings();
+                break;
+            default:
+                renderOverview();
         }
-
-        empty.classList.add('hidden');
-        for (const server of visible) list.append(serverCard(server));
     }
 
-    function matchesSearch(server) {
-        if (!state.search) return true;
-        const fields = server.fields || {};
-        return [server.name, fields.roles, fields.os]
-            .map((value) => stripBackticks(value).toLowerCase())
-            .join(' ')
-            .includes(state.search);
-    }
-
-    function serverCard(server) {
-        const card = el('article', 'card');
-
-        const head = el('div', 'card-head');
-        head.append(el('h3', 'card-title', server.name));
-        const todos = todoCount(server);
-        head.append(
-            todos > 0 ? el('span', 'badge badge-warn', `${todos} TODO`) : el('span', 'badge badge-ok', 'заполнен')
+    function renderOnboarding() {
+        setPage(
+            'Каталог не открыт',
+            'Выберите папку ops-agent с servers/inventory.yaml',
+            [action('Открыть каталог', 'primary', openCatalog, 'folder')]
         );
-        card.append(head);
-
-        const meta = el('div', 'card-meta');
-        const roles = stripBackticks((server.fields || {}).roles);
-        if (roles && !isTodoValue(roles)) {
-            for (const role of roles.split(',').map((item) => item.trim()).filter(Boolean)) {
-                meta.append(el('span', 'pill', role));
-            }
+        const actions = [];
+        if (state.mode === 'browser') actions.push(action('Открыть inventory.yaml', 'secondary', pickSingleFile, 'template'));
+        if (state.mode === 'none') {
+            actions.push(action('Выбрать файл', 'secondary', () => $('file-input').click(), 'template'));
         }
-        const os = stripBackticks((server.fields || {}).os);
-        if (os && !isTodoValue(os)) meta.append(el('span', 'card-os', os));
-        if (meta.childElementCount > 0) card.append(meta);
-
-        if (server.extraLines && server.extraLines.length > 0) {
-            card.append(el('div', 'card-extra', `дополнительных строк в блоке: ${server.extraLines.length}`));
-        }
-
-        const actions = el('div', 'card-actions');
-        const edit = el('button', 'btn btn-soft', 'Изменить');
-        edit.addEventListener('click', () => openEditor(server.name));
-        actions.append(edit);
-        card.append(actions);
-
-        return card;
+        const body = viewEmpty(
+            'Откройте каталог',
+            state.mode === 'native'
+                ? 'Приложение прочитает реестр, плейбуки, шаблоны и инструкции. Файлы не покидают компьютер.'
+                : 'В браузере можно открыть весь каталог или один inventory.yaml. Настольная версия умеет больше.',
+            actions
+        );
+        clear($('view')).append(h('div', { class: 'view-inner' }, body));
     }
 
-    /* ---------- форма ---------- */
+    /* ---------- обзор ---------- */
 
-    function openEditor(name) {
-        if (!state.doc) {
-            toast('Сначала откройте реестр');
+    function serverTodoCount(server) {
+        return Yaml.todoCount(server);
+    }
+
+    function renderOverview() {
+        const servers = state.inventory ? state.inventory.servers : [];
+        const totalFields = servers.length * FIELDS.length;
+        const filled = servers.reduce((sum, server) => sum + Yaml.filledCount(server), 0);
+        const percent = totalFields ? Math.round((filled / totalFields) * 100) : 0;
+        const todos = servers.reduce((sum, server) => sum + serverTodoCount(server), 0);
+        const playbooks = ((state.scan && state.scan.files) || []).filter((file) => file.kind === 'playbook').length;
+        const templates = ((state.scan && state.scan.files) || []).filter((file) => file.kind === 'template').length;
+        setPage('Обзор', state.rootLabel || state.fileName || 'каталог', [
+            action('Проверить', 'secondary', () => routeHash('#/checks'), 'checks'),
+            action('Добавить сервер', 'primary', () => routeHash('#/servers/new'), 'plus')
+        ]);
+        const inner = h('div', { class: 'view-inner' });
+        if (state.inventory && state.inventory.issues.length) {
+            inner.append(banner(`В реестре есть проблемы разбора (${state.inventory.issues.length}). Откройте «Проверки».`, 'error'));
+        }
+        if (!state.inventory) {
+            inner.append(
+                viewEmpty(
+                    'Реестр не найден',
+                    'В каталоге нет servers/inventory.yaml. Создайте его вручную или перенесите старый Markdown.',
+                    [action('Открыть каталог', 'primary', openCatalog, 'folder')]
+                )
+            );
+            clear($('view')).append(inner);
             return;
         }
-        const server = name ? state.doc.servers.find((item) => item.name === name) : null;
-        state.editing = {
-            originalName: server ? server.name : null,
-            isNew: !server,
-            fields: Object.assign({}, server ? server.fields : {}),
-            extraLines: server ? [...server.extraLines] : []
-        };
+        const stats = h(
+            'div',
+            { class: 'stat-grid' },
+            stat('Серверы', String(servers.length), `${plural(servers.length, 'запись', 'записи', 'записей')} в реестре`),
+            stat('Заполнено', `${percent}%`, `${filled} из ${totalFields} полей`),
+            stat('TODO', String(todos), `${plural(todos, 'поле', 'поля', 'полей')} ждут ответа`),
+            stat('Плейбуки', String(playbooks), `${templates} ${plural(templates, 'шаблон', 'шаблона', 'шаблонов')}`)
+        );
+        inner.append(stats);
 
-        $('editor-title').textContent = server ? `Сервер ${server.name}` : 'Новый сервер';
-        $('editor-subtitle').textContent = server
-            ? 'Правка записи в секции «Серверы»'
-            : 'Заполните, что известно; остальное можно отметить как неизвестное';
-        $('f-name').value = server ? server.name : '';
-        $('e-name').textContent = '';
-        $('form-errors').textContent = '';
-
-        renderForm();
-        $('editor').classList.remove('hidden');
-        $('f-name').focus();
-    }
-
-    function closeEditor() {
-        state.editing = null;
-        $('editor').classList.add('hidden');
-    }
-
-    function renderForm() {
-        const container = $('form-groups');
-        container.textContent = '';
-        for (const group of GROUPS) {
-            const fields = FIELDS.filter((field) => field.group === group.key && field.key !== 'name');
-            if (fields.length === 0) continue;
-            container.append(el('div', 'group-title', group.title));
-            for (const field of fields) container.append(fieldRow(field, state.editing));
+        const readiness = h('section', { class: 'panel' });
+        readiness.append(
+            h(
+                'header',
+                { class: 'panel-head' },
+                h('h2', null, 'Готовность серверов'),
+                h('span', { class: 'badge' }, `${percent}%`)
+            )
+        );
+        const readinessBody = h('div', { class: 'readiness-list' });
+        const sorted = [...servers].sort((a, b) => serverTodoCount(b) - serverTodoCount(a));
+        if (sorted.length === 0) {
+            readinessBody.append(h('div', { class: 'panel-body muted' }, 'Серверов пока нет.'));
         }
+        for (const server of sorted.slice(0, 8)) {
+            const done = Yaml.filledCount(server);
+            const pct = Math.round((done / FIELDS.length) * 100);
+            const row = h(
+                'div',
+                { class: 'readiness-row' },
+                h(
+                    'div',
+                    null,
+                    h('div', { class: 'readiness-name' }, h('span', { class: 'mono' }, server.name), server.roles ? h('span', { class: 'muted small' }, server.roles.join(', ')) : null),
+                    h(
+                        'div',
+                        { class: 'progress-cell' },
+                        h('div', { class: `progress${pct < 50 ? ' warn' : ''}` }, h('span', { style: `width:${pct}%` })),
+                        h('small', null, `${done}/${FIELDS.length}`)
+                    )
+                ),
+                h('span', { class: `badge ${pct === 100 ? 'badge-ok' : 'badge-warn'}` }, pct === 100 ? 'готов' : `${serverTodoCount(server)} TODO`)
+            );
+            row.addEventListener('click', () => routeHash(`#/servers/${encodeURIComponent(server.name)}`));
+            row.style.cursor = 'pointer';
+            readinessBody.append(row);
+        }
+        readiness.append(readinessBody);
+
+        const attention = h('section', { class: 'panel' });
+        attention.append(
+            h(
+                'header',
+                { class: 'panel-head' },
+                h('h2', null, 'Требуют внимания'),
+                h('span', { class: `badge ${state.checks.summary.errors ? 'badge-danger' : 'badge-ok'}` }, state.checks.summary.errors ? `${state.checks.summary.errors} ошибок` : 'ошибок нет')
+            )
+        );
+        const attentionBody = h('div', { class: 'attention-list' });
+        const issues = state.checks.issues.filter((item) => item.severity !== 'info').slice(0, 6);
+        if (issues.length === 0) attentionBody.append(h('div', { class: 'panel-body muted' }, 'Ошибок и предупреждений нет.'));
+        for (const issue of issues) {
+            const row = h(
+                'div',
+                { class: `attention-row ${issue.severity}` },
+                icon(severityIcon(issue.severity)),
+                h('div', { class: 'attention-copy' }, h('strong', null, issue.message), h('small', null, `${issue.file}${issue.line ? `:${issue.line}` : ''}`))
+            );
+            row.addEventListener('click', () => openIssue(issue));
+            row.style.cursor = 'pointer';
+            attentionBody.append(row);
+        }
+        attention.append(attentionBody);
+        if (issues.length === 0) attention.append(h('div', { class: 'quick-actions' }, action('Перепроверить', 'secondary', () => routeHash('#/checks'), 'refresh')));
+
+        const roles = h('section', { class: 'panel' });
+        roles.append(h('header', { class: 'panel-head' }, h('h2', null, 'Роли')));
+        const counts = Object.fromEntries(ROLES.map((role) => [role, 0]));
+        for (const server of servers) for (const role of server.roles || []) if (counts[role] !== undefined) counts[role] += 1;
+        const totalRoles = Object.values(counts).reduce((sum, value) => sum + value, 0);
+        const colors = ['var(--accent)', '#6d8f7b', '#a98d5f', '#7d8794', '#b08b6b'];
+        const bar = h('div', { class: 'role-bar' });
+        ROLES.forEach((role, index) => {
+            if (!counts[role]) return;
+            bar.append(h('span', { style: `width:${(counts[role] / totalRoles) * 100}%;background:${colors[index]}` }));
+        });
+        const legend = h('div', { class: 'role-legend' });
+        ROLES.forEach((role, index) => {
+            legend.append(h('span', null, h('i', { style: `background:${colors[index]}` }), `${role} · ${counts[role]}`));
+        });
+        roles.append(
+            h(
+                'div',
+                { class: 'panel-body' },
+                totalRoles ? bar : h('div', { class: 'muted small' }, 'Роли пока не заданы.'),
+                legend
+            )
+        );
+
+        const recent = h('section', { class: 'panel' });
+        recent.append(h('header', { class: 'panel-head' }, h('h2', null, 'Последние изменения'), h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => routeHash('#/history') }, 'История')));
+        const recentBody = h('div', { class: 'recent-list' });
+        const items = state.inventoryBackups.length
+            ? state.inventoryBackups.slice(0, 5).map((backup) => ({
+                  title: backup.name,
+                  meta: formatDate(backup.modified),
+                  href: '#/history'
+              }))
+            : ((state.scan && state.scan.files) || [])
+                  .slice()
+                  .sort((a, b) => (b.modified || 0) - (a.modified || 0))
+                  .slice(0, 5)
+                  .map((file) => ({ title: file.title || file.rel, meta: `${kindLabel(file.kind)} · ${formatDate(file.modified)}`, href: hrefForFile(file) }));
+        if (items.length === 0) recentBody.append(h('div', { class: 'panel-body muted' }, 'Изменений пока нет.'));
+        for (const item of items) {
+            const row = h('div', { class: 'recent-row' }, h('span', null, item.title), h('span', null, item.meta));
+            row.addEventListener('click', () => routeHash(item.href));
+            row.style.cursor = 'pointer';
+            recentBody.append(row);
+        }
+        recent.append(recentBody);
+
+        inner.append(
+            h(
+                'div',
+                { class: 'overview-grid' },
+                h('div', { class: 'overview-stack' }, readiness, attention),
+                h('div', { class: 'overview-stack' }, roles, recent)
+            )
+        );
+        inner.append(
+            h(
+                'div',
+                { class: 'panel quick-actions' },
+                action('Добавить сервер', 'primary', () => routeHash('#/servers/new'), 'plus'),
+                action('Открыть инструкции', 'secondary', () => routeHash('#/instructions'), 'instructions'),
+                action('Проверить каталог', 'secondary', () => routeHash('#/checks'), 'checks')
+            )
+        );
+        clear($('view')).append(inner);
+    }
+
+    function stat(label, value, note) {
+        return h(
+            'div',
+            { class: 'stat' },
+            h('div', { class: 'stat-label' }, label),
+            h('div', { class: 'stat-value' }, value),
+            h('div', { class: 'stat-note' }, note)
+        );
+    }
+
+    function hrefForFile(file) {
+        if (file.kind === 'inventory') return '#/servers';
+        if (file.kind === 'playbook') return `#/playbooks/${encodeURIComponent(file.rel)}`;
+        if (file.kind === 'template') return `#/templates/${encodeURIComponent(file.rel)}`;
+        if (file.kind === 'instructions') return `#/instructions/${encodeURIComponent(file.rel)}`;
+        return '#/overview';
+    }
+
+    function openIssue(issue) {
+        if (issue.target && issue.target.kind === 'server') {
+            routeHash(`#/servers/${encodeURIComponent(issue.target.name)}`);
+            return;
+        }
+        if (issue.target && issue.target.rel) {
+            routeHash(hrefForFile({ rel: issue.target.rel, kind: issue.target.rel.startsWith('playbooks/') ? 'playbook' : issue.target.rel.startsWith('templates/') ? 'template' : 'instructions' }));
+            return;
+        }
+        if (issue.file === INVENTORY_REL) routeHash('#/servers');
+        else if (issue.file.startsWith('playbooks/')) routeHash(`#/playbooks/${encodeURIComponent(issue.file)}`);
+        else if (issue.file.startsWith('templates/')) routeHash(`#/templates/${encodeURIComponent(issue.file)}`);
+        else if (issue.file.endsWith('.md')) routeHash(`#/instructions/${encodeURIComponent(issue.file)}`);
+    }
+
+    /* ---------- серверы ---------- */
+
+    function findServer(name) {
+        if (!state.inventory) return null;
+        return state.inventory.servers.find((server) => server.name === name) || null;
+    }
+
+    function filteredServers() {
+        const query = state.serverQuery.trim().toLowerCase();
+        return (state.inventory ? state.inventory.servers : []).filter((server) => {
+            if (state.serverFilterTodo && serverTodoCount(server) === 0) return false;
+            if (!query) return true;
+            const haystack = [server.name, ...(server.roles || []), server.fields.os, server.fields.fqdn]
+                .map((value) => stripTicks(value).toLowerCase())
+                .join(' ');
+            return haystack.includes(query);
+        });
+    }
+
+    function renderServers() {
+        const servers = state.inventory ? state.inventory.servers : [];
+        setPage('Серверы', `${servers.length} ${plural(servers.length, 'сервер', 'сервера', 'серверов')}`, [
+            action('YAML', 'ghost', openInventorySource, 'template'),
+            action('Добавить сервер', 'primary', () => routeHash('#/servers/new'), 'plus')
+        ]);
+        const inner = h('div', { class: 'view-inner' });
+        if (state.mode === 'file') {
+            inner.append(banner('Открыт один файл. Плейбуки, шаблоны и инструкции доступны только в режиме каталога.', 'warning'));
+        }
+        if (state.inventory && state.inventory.issues.length) {
+            inner.append(banner(`Реестр разобран с проблемами (${state.inventory.issues.length}). Сохранение из формы заблокировано до исправления.`, 'error'));
+        }
+        const toolbar = h(
+            'div',
+            { class: 'toolbar' },
+            h(
+                'div',
+                { class: 'search-box' },
+                icon('search'),
+                h('input', {
+                    class: 'input',
+                    id: 'server-search',
+                    type: 'search',
+                    placeholder: 'Поиск: имя, роль, ОС',
+                    value: state.serverQuery,
+                    oninput: (event) => {
+                        state.serverQuery = event.target.value;
+                        renderServerList();
+                    }
+                })
+            ),
+            h(
+                'button',
+                {
+                    class: 'chip chip-button',
+                    type: 'button',
+                    'aria-pressed': state.serverFilterTodo ? 'true' : 'false',
+                    onclick: () => {
+                        state.serverFilterTodo = !state.serverFilterTodo;
+                        renderServers();
+                    }
+                },
+                state.serverFilterTodo ? 'Только с TODO' : 'Все серверы'
+            )
+        );
+        inner.append(toolbar);
+        const listPanel = h('section', { class: 'panel list-panel' });
+        listPanel.append(h('div', { class: 'list-rows', id: 'server-list' }));
+        const editorPanel = h('section', { class: 'panel editor-panel', id: 'server-editor' });
+        inner.append(h('div', { class: 'split' }, listPanel, editorPanel));
+        clear($('view')).append(inner);
+        renderServerList();
+        renderEditorPanel();
+    }
+
+    function renderServerList() {
+        const list = $('server-list');
+        if (!list) return;
+        clear(list);
+        const visible = filteredServers();
+        if (visible.length === 0) {
+            list.append(h('div', { class: 'panel-body muted' }, state.inventory && state.inventory.servers.length ? 'Ничего не найдено.' : 'Серверов пока нет.'));
+            return;
+        }
+        for (const server of visible) {
+            const todos = serverTodoCount(server);
+            const active = state.route.name === 'servers' && state.route.param === server.name;
+            const row = h(
+                'button',
+                {
+                    class: `list-row${active ? ' active' : ''}`,
+                    type: 'button',
+                    onclick: () => routeHash(`#/servers/${encodeURIComponent(server.name)}`)
+                },
+                h(
+                    'div',
+                    { class: 'list-row-main' },
+                    h(
+                        'div',
+                        { class: 'list-row-title' },
+                        h('span', { class: 'truncate' }, server.name),
+                        todos === 0 ? h('span', { class: 'badge badge-ok' }, 'готов') : h('span', { class: 'badge badge-warn' }, `${todos} TODO`)
+                    ),
+                    h('div', { class: 'list-row-meta' }, [server.roles ? server.roles.join(', ') : 'роли не заданы', stripTicks(server.fields.os)].filter(Boolean).join(' · '))
+                ),
+                h('span', { class: 'list-row-side' }, `${Yaml.filledCount(server)}/${FIELDS.length}`)
+            );
+            list.append(row);
+        }
+    }
+
+    function ensureEditing(param) {
+        const key = param || 'new';
+        if (state.editing && state.editing.key === key) return state.editing;
+        if (key === 'new') {
+            const server = emptyServer();
+            server.name = '';
+            state.editing = { key, originalName: null, isNew: true, server };
+            return state.editing;
+        }
+        const source = findServer(key);
+        if (!source) {
+            state.editing = null;
+            return null;
+        }
+        state.editing = { key, originalName: source.name, isNew: false, server: JSON.parse(JSON.stringify(source)) };
+        return state.editing;
+    }
+
+    function renderEditorPanel() {
+        const panel = $('server-editor');
+        if (!panel) return;
+        clear(panel);
+        const param = state.route.param;
+        if (!param) {
+            panel.append(
+                h(
+                    'div',
+                    { class: 'empty' },
+                    icon('server'),
+                    h('h2', null, 'Выберите сервер'),
+                    h('p', null, 'Или добавьте новую запись в реестр.')
+                )
+            );
+            return;
+        }
+        const editing = ensureEditing(param === 'new' ? null : param);
+        if (!editing) {
+            panel.append(viewEmpty('Сервер не найден', 'Возможно, запись переименовали или удалили.'));
+            return;
+        }
+        const server = editing.server;
+        const header = h(
+            'header',
+            { class: 'editor-head' },
+            h(
+                'div',
+                null,
+                h('h2', null, editing.isNew ? 'Новый сервер' : server.name || 'Без имени'),
+                h('p', { class: 'subtitle' }, editing.isNew ? 'Заполните известное; неизвестное можно отметить' : `Правка ${INVENTORY_REL}`)
+            ),
+            h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Закрыть', onclick: () => routeHash('#/servers') }, icon('x'))
+        );
+        panel.append(header);
+        const body = h('div', { class: 'editor-body' });
+        const form = h('div', { class: 'form-grid' });
+        const nameField = h(
+            'div',
+            { class: 'field field-wide' },
+            h('label', { class: 'field-label', for: 'f-name' }, 'Имя сервера (идентификатор)'),
+            h('input', {
+                class: 'input',
+                id: 'f-name',
+                name: 'name',
+                spellcheck: 'false',
+                autocomplete: 'off',
+                value: server.name,
+                placeholder: 'web01',
+                oninput: (event) => {
+                    server.name = event.target.value;
+                }
+            }),
+            h('div', { class: 'field-hint' }, 'Используется в run-remote.ps1 как -Server. Латиница, цифры, точка, дефис, подчёркивание.'),
+            h('div', { class: 'field-error', id: 'e-name', 'data-field': 'name' })
+        );
+        form.append(nameField);
+        for (const group of GROUPS) {
+            const groupFields = FIELDS.filter((field) => field.group === group.key);
+            if (groupFields.length === 0) continue;
+            form.append(h('div', { class: 'form-section field-wide' }, h('div', { class: 'form-section-title' }, group.title)));
+            for (const field of groupFields) form.append(fieldRow(field, editing));
+        }
+        body.append(form);
+        body.append(h('div', { class: 'form-errors', id: 'form-errors' }));
+        panel.append(body);
+        const foot = h(
+            'footer',
+            { class: 'editor-foot' },
+            h(
+                'div',
+                { class: 'row' },
+                editing.isNew
+                    ? null
+                    : h('button', { class: 'btn btn-danger btn-sm', type: 'button', onclick: () => confirmDeleteServer(editing) }, icon('trash'), h('span', null, 'Удалить')),
+                h('span', { class: 'form-status', id: 'form-status' }, `${Yaml.todoCount(server)} TODO`)
+            ),
+            h(
+                'div',
+                { class: 'row' },
+                h('button', { class: 'btn btn-secondary', type: 'button', onclick: () => routeHash('#/servers') }, 'Отмена'),
+                h('button', { class: 'btn btn-primary', type: 'button', onclick: saveServerForm }, icon('save'), h('span', null, 'Сохранить'))
+            )
+        );
+        panel.append(foot);
     }
 
     function fieldRow(field, editing) {
-        const wrapper = el('div', 'field');
-        const label = el('label', 'field-label', field.label);
-        const control = field.key === 'notes' ? el('textarea', 'textarea') : el('input', 'input');
-        if (field.key !== 'notes') control.type = 'text';
-        control.spellcheck = false;
-        control.autocomplete = 'off';
-
-        const value = editing.fields[field.key] || '';
-        const unknown = isUnknown(value);
-        control.value = unknown ? '' : stripBackticks(value);
-        control.disabled = unknown;
-
-        const toggle = el('label', 'unknown');
-        const checkbox = document.createElement('input');
-        checkbox.type = 'checkbox';
-        checkbox.checked = unknown;
-        toggle.append(checkbox, document.createTextNode(' неизвестно'));
-
-        control.addEventListener('input', () => {
-            editing.fields[field.key] = control.value;
-        });
-
-        checkbox.addEventListener('change', () => {
-            if (checkbox.checked) {
-                editing.fields[field.key] = `TODO(user): ${field.label}`;
-                control.value = '';
-                control.disabled = true;
-            } else {
-                editing.fields[field.key] = '';
-                control.disabled = false;
-                control.focus();
-            }
-        });
-
-        const error = el('div', 'field-error');
-        error.dataset.field = field.key;
+        const server = editing.server;
+        const value = field.kind === 'roles' ? server.roles : server.fields[field.key];
+        const unknown = field.kind === 'roles' ? !Array.isArray(value) || value.length === 0 : isUnknownValue(value);
+        const wide = ['notes', 'ssh', 'mysqlSlow', 'nginxFormat', 'apacheFormat', 'siteUrl'].includes(field.key);
+        const wrapper = h('div', { class: `field${wide ? ' field-wide' : ''}` });
+        const error = h('div', { class: 'field-error', 'data-field': field.key });
+        const label = h('label', { class: 'field-label', for: `f-${field.key}` }, field.label);
 
         if (field.kind === 'roles') {
-            wrapper.append(label, control, el('div', 'field-hint', `Допустимые роли: ${ROLES.join(', ')}`), toggle, error);
-        } else if (field.kind === 'boolean') {
-            wrapper.append(label, control, el('div', 'field-hint', 'да или нет'), toggle, error);
-        } else {
-            wrapper.append(label, control, toggle, error);
+            const chips = h('div', { class: 'chips' });
+            const renderChips = () => {
+                clear(chips);
+                for (const role of ROLES) {
+                    const selected = Array.isArray(server.roles) && server.roles.includes(role);
+                    chips.append(
+                        h(
+                            'button',
+                            {
+                                class: 'chip chip-button',
+                                type: 'button',
+                                'aria-pressed': selected ? 'true' : 'false',
+                                onclick: () => {
+                                    const current = Array.isArray(server.roles) ? [...server.roles] : [];
+                                    const index = current.indexOf(role);
+                                    if (index === -1) current.push(role);
+                                    else current.splice(index, 1);
+                                    server.roles = current.length ? current : null;
+                                    renderChips();
+                                    updateUnknownButton();
+                                }
+                            },
+                            role
+                        )
+                    );
+                }
+            };
+            const unknownButton = h('button', {
+                class: 'chip chip-button',
+                type: 'button',
+                'aria-pressed': unknown ? 'true' : 'false',
+                onclick: () => {
+                    server.roles = null;
+                    renderChips();
+                    updateUnknownButton();
+                }
+            }, 'Неизвестно');
+            const updateUnknownButton = () => {
+                const isNull = !Array.isArray(server.roles) || server.roles.length === 0;
+                unknownButton.setAttribute('aria-pressed', isNull ? 'true' : 'false');
+            };
+            renderChips();
+            wrapper.append(label, h('div', { class: 'field-control' }, chips, h('div', { class: 'row' }, unknownButton)), h('div', { class: 'field-hint' }, 'Можно выбрать несколько ролей.'), error);
+            return wrapper;
         }
+
+        if (field.kind === 'boolean' || field.kind === 'onoff') {
+            const options = field.options || [];
+            const seg = h('div', { class: 'seg' });
+            const setValue = (next) => {
+                server.fields[field.key] = next;
+                for (const button of seg.querySelectorAll('button[data-value]')) {
+                    button.setAttribute('aria-pressed', button.dataset.value === next ? 'true' : 'false');
+                }
+                unknownButton.setAttribute('aria-pressed', isUnknownValue(next) ? 'true' : 'false');
+            };
+            for (const option of options) {
+                seg.append(
+                    h(
+                        'button',
+                        {
+                            type: 'button',
+                            'data-value': option,
+                            'aria-pressed': stripTicks(value) === option ? 'true' : 'false',
+                            onclick: () => setValue(option)
+                        },
+                        option
+                    )
+                );
+            }
+            const unknownButton = h(
+                'button',
+                {
+                    class: 'chip chip-button',
+                    type: 'button',
+                    'aria-pressed': unknown ? 'true' : 'false',
+                    onclick: () => {
+                        server.fields[field.key] = todoFor(field);
+                        for (const button of seg.querySelectorAll('button')) button.setAttribute('aria-pressed', 'false');
+                        unknownButton.setAttribute('aria-pressed', 'true');
+                    }
+                },
+                'Неизвестно'
+            );
+            wrapper.append(label, h('div', { class: 'field-control' }, seg, h('div', { class: 'row' }, unknownButton)), h('div', { class: 'field-hint' }, field.hint || ''), error);
+            return wrapper;
+        }
+
+        const control =
+            field.kind === 'textarea'
+                ? h('textarea', { class: 'textarea', id: `f-${field.key}`, name: field.key, spellcheck: 'false', disabled: unknown, placeholder: unknown ? todoFor(field) : '', value: unknown ? '' : value })
+                : h('input', { class: 'input', id: `f-${field.key}`, name: field.key, type: 'text', spellcheck: 'false', autocomplete: 'off', disabled: unknown, placeholder: unknown ? todoFor(field) : '', value: unknown ? '' : value });
+        control.addEventListener('input', () => {
+            server.fields[field.key] = control.value;
+        });
+        const unknownButton = h(
+            'button',
+            {
+                class: 'chip chip-button',
+                type: 'button',
+                'aria-pressed': unknown ? 'true' : 'false',
+                onclick: () => {
+                    const nowUnknown = isUnknownValue(server.fields[field.key]);
+                    if (nowUnknown) {
+                        server.fields[field.key] = '';
+                        control.disabled = false;
+                        control.value = '';
+                        control.placeholder = '';
+                        unknownButton.setAttribute('aria-pressed', 'false');
+                        control.focus();
+                    } else {
+                        server.fields[field.key] = todoFor(field);
+                        control.disabled = true;
+                        control.value = '';
+                        control.placeholder = todoFor(field);
+                        unknownButton.setAttribute('aria-pressed', 'true');
+                    }
+                    unknownButton.textContent = isUnknownValue(server.fields[field.key]) ? 'Значение' : 'Неизвестно';
+                }
+            },
+            unknown ? 'Значение' : 'Неизвестно'
+        );
+        wrapper.append(
+            label,
+            h('div', { class: 'field-control' }, control),
+            h('div', { class: 'row' }, unknownButton, field.hint ? h('span', { class: 'field-hint' }, field.hint) : null),
+            error
+        );
         return wrapper;
     }
 
-    async function saveServer() {
+    async function saveServerForm() {
         const editing = state.editing;
-        if (!editing || !state.doc) return;
-
-        const name = $('f-name').value.trim();
-        const fields = Object.assign({}, editing.fields);
-        fields.notes = flattenNotes(fields.notes || '');
-        const server = { name, fields, extraLines: editing.extraLines };
-
-        const clone = Object.assign({}, state.doc, {
-            servers: state.doc.servers.map((item) => Object.assign({}, item))
+        if (!editing || !state.inventory) return;
+        const server = editing.server;
+        server.name = String($('f-name').value || '').trim();
+        const errors = Validate.validateServer(server, state.inventory.servers, editing.originalName || server.name);
+        showFormErrors(errors);
+        if (errors.length > 0) return;
+        const doc = JSON.parse(JSON.stringify(state.inventory));
+        if (editing.isNew) doc.servers.push(server);
+        else {
+            const index = doc.servers.findIndex((item) => item.name === editing.originalName);
+            if (index >= 0) doc.servers[index] = server;
+            else doc.servers.push(server);
+        }
+        const text = Yaml.serialize(doc);
+        await persistInventory(text, {
+            onSuccess: () => {
+                state.editing = null;
+                routeHash(`#/servers/${encodeURIComponent(server.name)}`);
+            }
         });
-        if (editing.isNew) {
-            clone.servers.push(server);
-        } else {
-            const index = clone.servers.findIndex((item) => item.name === editing.originalName);
-            if (index >= 0) clone.servers[index] = server;
-            else clone.servers.push(server);
-        }
-
-        const errors = validateServer(server, clone.servers, editing.originalName || name);
-        if (errors.length > 0) {
-            showFormErrors(errors);
-            return;
-        }
-
-        const text = serialize(clone);
-        if (nativeApi) {
-            await saveNative(text, name, false);
-            return;
-        }
-        const current = await readCurrentFromHandle();
-        if (current !== null && (await hashText(current)) !== state.hash) {
-            showConflict(clone, text, name);
-            return;
-        }
-
-        await finalizeSave(text, name);
-    }
-
-    async function finalizeSave(text, changedName) {
-        try {
-            await saveText(text);
-            closeEditor();
-            await applyText(text);
-            toast(`Сохранено: ${state.fileName || 'файл'}`);
-        } catch (error) {
-            showBanner(`Не удалось сохранить: ${error.message}`);
-        }
-    }
-
-    async function saveNative(text, changedName, force) {
-        if (!state.filePath) {
-            showBanner('Сначала откройте файл реестра');
-            return;
-        }
-        const result = await nativeApi.writeInventory({
-            filePath: state.filePath,
-            expectedHash: state.hash,
-            text,
-            force: Boolean(force)
-        });
-        if (result.ok) {
-            hideModal();
-            closeEditor();
-            await applyText(text, result.hash);
-            toast(`Сохранено. Резервная копия: ${shortenPath(result.backupPath)}`);
-            return;
-        }
-        if (result.code === 'CONFLICT') {
-            showConflictNative(text, changedName);
-            return;
-        }
-        showBanner(result.message || 'Не удалось сохранить файл');
     }
 
     function showFormErrors(errors) {
         for (const node of document.querySelectorAll('.field-error')) node.textContent = '';
-        $('e-name').textContent = '';
-        $('form-errors').textContent = '';
+        const formErrors = $('form-errors');
+        if (formErrors) formErrors.textContent = '';
         for (const error of errors) {
-            if (error.field === 'name') {
-                $('e-name').textContent = error.message;
-                continue;
-            }
             const node = document.querySelector(`.field-error[data-field="${error.field}"]`);
             if (node) node.textContent = error.message;
         }
-    }
-
-    /* ---------- диалоги ---------- */
-
-    function showModal(title, text, actions) {
-        $('modal-title').textContent = title;
-        $('modal-text').textContent = text;
-        const container = $('modal-actions');
-        container.textContent = '';
-        for (const action of actions) {
-            const button = el('button', action.primary ? 'btn btn-primary' : 'btn btn-soft', action.label);
-            button.addEventListener('click', action.onClick);
-            container.append(button);
+        if (errors.length && formErrors) formErrors.textContent = 'Исправьте поля с ошибками.';
+        const first = errors[0];
+        if (first) {
+            const control = document.querySelector(`[name="${first.field}"]`);
+            if (control && typeof control.focus === 'function') control.focus();
         }
-        $('modal').classList.remove('hidden');
     }
 
-    function hideModal() {
-        $('modal').classList.add('hidden');
-    }
-
-    function showConflict(docClone, text, changedName) {
-        showModal(
-            'Файл изменён снаружи',
-            'Реестр изменился после открытия. Перезагрузите файл, чтобы не потерять чужие правки, или перезапишите его своими.',
-            [
+    function confirmDeleteServer(editing) {
+        showModal({
+            title: `Удалить сервер ${editing.server.name}?`,
+            body: 'Запись исчезнет из inventory.yaml. Прежняя версия файла останется в резервной копии.',
+            actions: [
+                { label: 'Отмена' },
                 {
-                    label: 'Перезагрузить',
+                    label: 'Удалить',
+                    kind: 'danger',
                     onClick: async () => {
-                        hideModal();
-                        closeEditor();
-                        if (state.fileHandle) await loadHandle(state.fileHandle);
-                    }
-                },
-                {
-                    label: 'Перезаписать',
-                    primary: true,
-                    onClick: async () => {
-                        hideModal();
-                        await finalizeSave(text, changedName);
+                        const doc = JSON.parse(JSON.stringify(state.inventory));
+                        doc.servers = doc.servers.filter((server) => server.name !== editing.originalName);
+                        const text = Yaml.serialize(doc);
+                        await persistInventory(text, {
+                            onSuccess: () => {
+                                state.editing = null;
+                                routeHash('#/servers');
+                            }
+                        });
                     }
                 }
             ]
-        );
+        });
     }
 
-    function showConflictNative(text, changedName) {
-        showModal(
-            'Файл изменён снаружи',
-            'Реестр изменился после открытия. Перезагрузите файл, чтобы не потерять чужие правки, или перезапишите его своими.',
-            [
+    function openInventorySource() {
+        if (!state.inventory) {
+            showToast('Реестр не открыт');
+            return;
+        }
+        const textarea = h('textarea', { class: 'textarea textarea-code', id: 'yaml-source', spellcheck: 'false', value: state.files[INVENTORY_REL] || '' });
+        const error = h('div', { class: 'form-errors' });
+        showModal({
+            title: 'YAML реестра',
+            body: h('div', { class: 'stack' }, textarea, error),
+            actions: [
+                { label: 'Отмена' },
                 {
-                    label: 'Перезагрузить',
+                    label: 'Сохранить',
+                    kind: 'primary',
+                    close: false,
                     onClick: async () => {
-                        hideModal();
-                        closeEditor();
-                        if (state.filePath) await loadNative(state.filePath);
-                    }
-                },
-                {
-                    label: 'Перезаписать',
-                    primary: true,
-                    onClick: async () => {
-                        hideModal();
-                        await saveNative(text, changedName, true);
+                        const text = textarea.value;
+                        const doc = Yaml.parse(text);
+                        if (doc.issues.length || doc.duplicateNames.length) {
+                            error.textContent = [
+                                ...doc.issues.map((item) => `строка ${item.line}: ${item.message}`),
+                                ...doc.duplicateNames.map((name) => `повторяется имя: ${name}`)
+                            ].join('; ');
+                            return;
+                        }
+                        const ok = await persistInventory(text, {
+                            onSuccess: () => {
+                                closeModal();
+                                showToast('Реестр сохранён');
+                            }
+                        });
+                        if (!ok) error.textContent = 'Не удалось сохранить. Проверьте сообщение.';
                     }
                 }
             ]
+        });
+    }
+
+    /* ---------- документы ---------- */
+
+    function docFiles(kind) {
+        return ((state.scan && state.scan.files) || []).filter((file) => file.kind === kind);
+    }
+
+    function renderDocs(kind, param, title) {
+        const files = docFiles(kind);
+        const all = files.filter((file) => !state.docSearch || (file.title || file.rel).toLowerCase().includes(state.docSearch.toLowerCase()));
+        let rel = param;
+        if (!rel && files.length) rel = files[0].rel;
+        if (rel && state.docCurrent !== rel) {
+            state.docCurrent = rel;
+            state.docTab = 'preview';
+            state.docEditing = null;
+        }
+        setPage(title, `${files.length} ${plural(files.length, 'документ', 'документа', 'документов')}`, [
+            action('Проверить', 'secondary', () => routeHash('#/checks'), 'checks')
+        ]);
+        const inner = h('div', { class: 'view-inner' });
+        if (state.mode === 'file') {
+            inner.append(banner('Открыт один файл реестра. Документы каталога недоступны.', 'warning'));
+        }
+        const listPanel = h('section', { class: 'panel list-panel' });
+        listPanel.append(
+            h(
+                'div',
+                { class: 'panel-body tight' },
+                h(
+                    'div',
+                    { class: 'search-box' },
+                    icon('search'),
+                    h('input', {
+                        class: 'input',
+                        type: 'search',
+                        placeholder: 'Поиск документа',
+                        value: state.docSearch,
+                        oninput: (event) => {
+                            const value = event.target.value;
+                            state.docSearch = value;
+                            renderDocs(kind, state.route.param, title);
+                            const input = document.querySelector('.docs-layout .search-box input');
+                            if (input) {
+                                input.focus();
+                                input.setSelectionRange(value.length, value.length);
+                            }
+                        }
+                    })
+                )
+            )
         );
-    }
-
-    function showBanner(text) {
-        $('banner').textContent = text;
-        $('banner').classList.remove('hidden');
-    }
-
-    function hideBanner() {
-        $('banner').classList.add('hidden');
-    }
-
-    function toast(text) {
-        const node = $('toast');
-        node.textContent = text;
-        node.classList.remove('hidden');
-        clearTimeout(state.toastTimer);
-        state.toastTimer = setTimeout(() => node.classList.add('hidden'), 5000);
-    }
-
-    /* ---------- старт ---------- */
-
-    async function init() {
-        $('pick').addEventListener('click', pickFile);
-        $('empty-pick').addEventListener('click', pickFile);
-        $('file-input').addEventListener('change', loadFromInput);
-        $('add').addEventListener('click', () => openEditor(null));
-        $('close-editor').addEventListener('click', closeEditor);
-        $('cancel').addEventListener('click', closeEditor);
-        $('save').addEventListener('click', saveServer);
-        $('search').addEventListener('input', (event) => {
-            state.search = event.target.value.trim().toLowerCase();
-            renderList();
-        });
-
-        document.addEventListener('keydown', (event) => {
-            if (event.key === 'Escape' && state.editing) closeEditor();
-            if (event.ctrlKey && event.key.toLowerCase() === 's' && state.editing) {
-                event.preventDefault();
-                saveServer();
-            }
-            if (event.ctrlKey && event.key.toLowerCase() === 'n') {
-                event.preventDefault();
-                openEditor(null);
-            }
-        });
-
-        if (nativeApi) {
-            state.native = nativeApi;
-            try {
-                const info = await nativeApi.init();
-                const lastPath = info && info.config ? info.config.lastPath : null;
-                if (lastPath) await loadNative(lastPath);
-                else renderList();
-            } catch (error) {
-                showBanner(`Не удалось загрузить настройки: ${error && error.message ? error.message : error}`);
-                renderList();
-            }
+        const rows = h('div', { class: 'list-rows' });
+        for (const file of all) {
+            const active = file.rel === rel;
+            rows.append(
+                h(
+                    'button',
+                    {
+                        class: `list-row${active ? ' active' : ''}`,
+                        type: 'button',
+                        onclick: () => routeHash(`${kind === 'playbook' ? '#/playbooks' : kind === 'template' ? '#/templates' : '#/instructions'}/${encodeURIComponent(file.rel)}`)
+                    },
+                    h(
+                        'div',
+                        { class: 'list-row-main' },
+                        h('div', { class: 'list-row-title' }, h('span', { class: 'truncate' }, file.title || file.rel)),
+                        h('div', { class: 'list-row-meta' }, file.rel)
+                    )
+                )
+            );
+        }
+        if (all.length === 0) rows.append(h('div', { class: 'panel-body muted' }, 'Документов нет.'));
+        listPanel.append(rows);
+        const viewer = h('section', { class: 'panel doc-viewer' });
+        if (!rel) {
+            viewer.append(viewEmpty('Выберите документ', 'Слева появится список файлов каталога.'));
         } else {
-            renderList();
+            const file = files.find((item) => item.rel === rel);
+            const text = state.files[rel];
+            if (text === undefined) {
+                viewer.append(h('div', { class: 'panel-body muted' }, 'Чтение документа…'));
+                readDoc(rel);
+            } else {
+                viewer.append(docHeader(file, rel));
+                if (state.docEditing && state.docEditing.rel === rel) viewer.append(docEditor(rel));
+                else viewer.append(docContent(rel, text, file));
+            }
         }
-        document.body.dataset.appReady = '1';
+        inner.append(h('div', { class: 'docs-layout' }, listPanel, viewer));
+        clear($('view')).append(inner);
     }
 
-    init().catch((error) => {
-        showBanner(`Ошибка запуска интерфейса: ${error && error.message ? error.message : error}`);
+    async function readDoc(rel) {
+        if (!state.adapter || !state.root) return;
+        const result = await state.adapter.readCatalogFile(state.root, rel);
+        if (result && result.ok) {
+            state.files[rel] = result.text;
+            state.hashes[rel] = result.hash;
+            state.mods[rel] = result.modified || 0;
+            renderRoute();
+        } else {
+            showToast((result && result.message) || 'Не удалось прочитать документ');
+        }
+    }
+
+    function docHeader(file, rel) {
+        const editable = rel !== 'README.md';
+        const tabs = h(
+            'div',
+            { class: 'tabs', role: 'tablist' },
+            h(
+                'button',
+                {
+                    type: 'button',
+                    role: 'tab',
+                    'aria-selected': state.docTab === 'preview' ? 'true' : 'false',
+                    onclick: () => {
+                        state.docTab = 'preview';
+                        state.docEditing = null;
+                        renderRoute();
+                    }
+                },
+                'Просмотр'
+            ),
+            h(
+                'button',
+                {
+                    type: 'button',
+                    role: 'tab',
+                    'aria-selected': state.docTab === 'source' ? 'true' : 'false',
+                    onclick: () => {
+                        state.docTab = 'source';
+                        state.docEditing = null;
+                        renderRoute();
+                    }
+                },
+                'Исходник'
+            )
+        );
+        return h(
+            'header',
+            { class: 'doc-head' },
+            h('div', null, h('h2', null, (file && file.title) || rel), h('div', { class: 'doc-path' }, rel)),
+            h(
+                'div',
+                { class: 'row' },
+                tabs,
+                editable && !state.docEditing
+                    ? h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => startDocEdit(rel) }, icon('template'), h('span', null, 'Редактировать'))
+                    : null
+            )
+        );
+    }
+
+    function docContent(rel, text, file) {
+        if (state.docTab === 'source') {
+            return h('div', { class: 'doc-body' }, h('pre', { class: 'md-code' }, h('code', null, text)));
+        }
+        const body = h('div', { class: 'doc-body' });
+        body.append(h('div', { class: 'markdown', innerHTML: Render.renderMarkdown(text) }));
+        return body;
+    }
+
+    function startDocEdit(rel) {
+        state.docEditing = { rel, text: state.files[rel] || '' };
+        renderRoute();
+    }
+
+    function docEditor(rel) {
+        const textarea = h('textarea', {
+            class: 'textarea textarea-code',
+            spellcheck: 'false',
+            value: state.docEditing.text,
+            oninput: (event) => {
+                state.docEditing.text = event.target.value;
+            }
+        });
+        return h(
+            'div',
+            null,
+            h('div', { class: 'edit-area' }, textarea),
+            h(
+                'div',
+                { class: 'edit-actions' },
+                h('button', { class: 'btn btn-secondary', type: 'button', onclick: () => { state.docEditing = null; renderRoute(); } }, 'Отмена'),
+                h('button', { class: 'btn btn-primary', type: 'button', onclick: () => saveDocEditor(rel) }, icon('save'), h('span', null, 'Сохранить'))
+            )
+        );
+    }
+
+    async function saveDocEditor(rel) {
+        if (!state.docEditing) return;
+        const text = state.docEditing.text;
+        await persistDoc(rel, text, {
+            onSuccess: () => {
+                state.docEditing = null;
+                state.docTab = 'preview';
+            }
+        });
+    }
+
+    /* ---------- проверки ---------- */
+
+    function renderChecks() {
+        const summary = state.checks.summary;
+        setPage('Проверки', `${summary.errors} ошибок · ${summary.warnings} предупреждений`, [
+            action('Перепроверить', 'secondary', () => { state.checks = Checks.runChecks({ files: state.files, scripts: (state.scan && state.scan.scripts) || [] }); updateShell(); renderRoute(); }, 'refresh')
+        ]);
+        const inner = h('div', { class: 'view-inner' });
+        if (!state.root && state.mode !== 'file') {
+            inner.append(viewEmpty('Каталог не открыт', 'Проверки работают по открытому каталогу.'));
+            clear($('view')).append(inner);
+            return;
+        }
+        const filters = [
+            ['all', 'Все', state.checks.issues.length],
+            ['error', 'Ошибки', summary.errors],
+            ['warning', 'Предупреждения', summary.warnings],
+            ['info', 'Подсказки', summary.infos]
+        ];
+        const filterRow = h('div', { class: 'check-summary' });
+        for (const [key, label, count] of filters) {
+            filterRow.append(
+                h(
+                    'button',
+                    {
+                        class: 'chip chip-button',
+                        type: 'button',
+                        'aria-pressed': state.checkFilter === key ? 'true' : 'false',
+                        onclick: () => {
+                            state.checkFilter = key;
+                            renderRoute();
+                        }
+                    },
+                    `${label} · ${count}`
+                )
+            );
+        }
+        inner.append(filterRow);
+        const issues = state.checks.issues.filter((issue) => state.checkFilter === 'all' || issue.severity === state.checkFilter);
+        if (issues.length === 0) {
+            inner.append(viewEmpty('Проверки чистые', 'Ошибок и предупреждений по текущим правилам нет.'));
+            clear($('view')).append(inner);
+            return;
+        }
+        const grouped = new Map();
+        for (const issue of issues) {
+            if (!grouped.has(issue.file)) grouped.set(issue.file, []);
+            grouped.get(issue.file).push(issue);
+        }
+        for (const [file, fileIssues] of grouped) {
+            const panel = h('section', { class: 'panel check-group' });
+            panel.append(h('div', { class: 'check-file' }, icon('template'), h('span', { class: 'mono' }, file), h('span', { class: 'badge' }, `${fileIssues.length}`)));
+            const rows = h('div');
+            for (const issue of fileIssues) {
+                const row = h(
+                    'div',
+                    { class: `check-row ${issue.severity}` },
+                    icon(severityIcon(issue.severity)),
+                    h(
+                        'div',
+                        { class: 'check-copy' },
+                        h('strong', null, issue.message),
+                        h('small', null, `${severityLabel(issue.severity)}${issue.target && issue.target.name ? ` · ${issue.target.name}` : ''}`)
+                    ),
+                    h('span', { class: 'check-line' }, issue.line ? `строка ${issue.line}` : '')
+                );
+                row.addEventListener('click', () => openIssue(issue));
+                row.style.cursor = 'pointer';
+                rows.append(row);
+            }
+            panel.append(rows);
+            inner.append(panel);
+        }
+        clear($('view')).append(inner);
+    }
+
+    /* ---------- история ---------- */
+
+    function renderHistory() {
+        setPage('История', state.mode === 'native' ? 'Резервные копии файлов каталога' : 'Доступно в настольной версии', [
+            action('Обновить', 'secondary', () => { state.history = { loading: false, loaded: false, items: [], error: null }; renderRoute(); }, 'refresh')
+        ]);
+        const inner = h('div', { class: 'view-inner' });
+        if (state.mode !== 'native') {
+            inner.append(viewEmpty('Резервные копии недоступны', 'В браузере и режиме одного файла история не ведётся. Настольная версия хранит до пяти копий каждого файла.'));
+            clear($('view')).append(inner);
+            return;
+        }
+        if (!state.history.loaded && !state.history.loading) {
+            state.history.loading = true;
+            inner.append(h('div', { class: 'panel panel-body muted' }, 'Собираю историю…'));
+            clear($('view')).append(inner);
+            loadHistory();
+            return;
+        }
+        if (state.history.loading) {
+            inner.append(h('div', { class: 'panel panel-body muted' }, 'Собираю историю…'));
+            clear($('view')).append(inner);
+            return;
+        }
+        if (state.history.error) {
+            inner.append(banner(state.history.error, 'error'));
+            clear($('view')).append(inner);
+            return;
+        }
+        if (state.history.items.length === 0) {
+            inner.append(viewEmpty('Копий пока нет', 'Первое сохранение из приложения создаст резервную копию.'));
+            clear($('view')).append(inner);
+            return;
+        }
+        const grouped = new Map();
+        for (const item of state.history.items) {
+            if (!grouped.has(item.rel)) grouped.set(item.rel, []);
+            grouped.get(item.rel).push(item);
+        }
+        for (const [rel, items] of grouped) {
+            const panel = h('section', { class: 'panel history-group' });
+            panel.append(h('div', { class: 'panel-head' }, h('h2', null, rel), h('span', { class: 'badge' }, `${items.length}`)));
+            const rows = h('div');
+            for (const item of items) {
+                const row = h(
+                    'button',
+                    { class: 'history-row', type: 'button', onclick: () => showBackup(rel, item) },
+                    h('span', { class: 'history-time' }, formatDate(item.modified)),
+                    h('span', { class: 'truncate', style: 'flex:1' }, item.name),
+                    h('span', { class: 'history-size' }, formatBytes(item.bytes))
+                );
+                rows.append(row);
+            }
+            panel.append(rows);
+            inner.append(panel);
+        }
+        clear($('view')).append(inner);
+    }
+
+    async function loadHistory() {
+        if (state.mode !== 'native' || !state.adapter) return;
+        state.history.loading = true;
+        const rels = [INVENTORY_REL, 'RULES.md', 'AGENTS.md', ...((state.scan && state.scan.files) || []).filter((file) => file.kind === 'playbook' || file.kind === 'template').map((file) => file.rel)];
+        const items = [];
+        let error = null;
+        for (const rel of rels) {
+            const result = await state.adapter.listCatalogBackups(state.root, rel);
+            if (result && result.ok) {
+                for (const backup of result.backups || []) items.push(Object.assign({ rel }, backup));
+            } else if (result && result.message) {
+                error = result.message;
+            }
+        }
+        items.sort((a, b) => (b.modified || 0) - (a.modified || 0));
+        state.history = { loading: false, loaded: true, items, error };
+        renderRoute();
+    }
+
+    async function showBackup(rel, backup) {
+        const result = await state.adapter.readCatalogBackup(state.root, rel, backup.name);
+        if (!result || !result.ok) {
+            showToast((result && result.message) || 'Не удалось прочитать резервную копию');
+            return;
+        }
+        const current = state.files[rel] || '';
+        const rows = Diff.diffLines(result.text, current).slice(0, 600);
+        const diff = h('div', { class: 'diff' });
+        for (const row of rows) {
+            diff.append(
+                h(
+                    'div',
+                    { class: `diff-row ${row.type}` },
+                    h('span', { class: 'ln' }, row.oldLine == null ? '' : row.oldLine),
+                    h('span', { class: 'ln' }, row.newLine == null ? '' : row.newLine),
+                    h('span', null, `${row.type === 'add' ? '+' : row.type === 'remove' ? '−' : ' '} ${row.text}`)
+                )
+            );
+        }
+        const summary = Diff.summary(Diff.diffLines(result.text, current));
+        showModal({
+            title: `Резервная копия ${backup.name}`,
+            body: h(
+                'div',
+                { class: 'stack' },
+                h('p', null, `${formatDate(backup.modified)} · добавлено ${summary.added}, удалено ${summary.removed}`),
+                diff
+            ),
+            actions: [
+                { label: 'Закрыть' },
+                {
+                    label: 'Восстановить',
+                    kind: 'primary',
+                    onClick: () => confirmRestore(rel, backup, result.text)
+                }
+            ]
+        });
+    }
+
+    function confirmRestore(rel, backup, text) {
+        showModal({
+            title: 'Восстановить версию?',
+            body: `Текущее содержимое ${rel} сначала уйдёт в новую резервную копию, затем будет записана выбранная версия.`,
+            actions: [
+                { label: 'Отмена' },
+                {
+                    label: 'Восстановить',
+                    kind: 'primary',
+                    onClick: async () => {
+                        if (rel === INVENTORY_REL) {
+                            const doc = Yaml.parse(text);
+                            if (doc.issues.length) {
+                                showToast('Копия реестра не разбирается');
+                                return;
+                            }
+                            await persistInventory(text, { onSuccess: () => routeHash('#/history') });
+                        } else {
+                            await persistDoc(rel, text, { onSuccess: () => routeHash('#/history') });
+                        }
+                    }
+                }
+            ]
+        });
+    }
+
+    /* ---------- настройки ---------- */
+
+    async function renderSettings() {
+        setPage('Настройки', 'Пути и диагностика приложения', [
+            action('Сменить каталог', 'primary', openCatalog, 'folder')
+        ]);
+        const inner = h('div', { class: 'view-inner' });
+        const diagnostics = state.diagnostics || {};
+        const modeLabel = state.mode === 'native' ? 'Настольное приложение' : state.mode === 'browser' ? 'Браузер, каталог' : state.mode === 'file' ? 'Браузер, один файл' : 'Не выбран';
+        const kv = h(
+            'dl',
+            { class: 'kv' },
+            h('dt', null, 'Режим'),
+            h('dd', null, modeLabel),
+            h('dt', null, 'Каталог'),
+            h('dd', null, state.rootLabel || '—'),
+            h('dt', null, 'Реестр'),
+            h('dd', null, state.root || state.fileName || '—'),
+            h('dt', null, 'Файл'),
+            h('dd', null, state.mode === 'file' ? state.fileName : INVENTORY_REL),
+            h('dt', null, 'Версия'),
+            h('dd', null, diagnostics.version || '—'),
+            h('dt', null, 'Каталог данных'),
+            h('dd', null, diagnostics.dataDir || '—'),
+            h('dt', null, 'Журнал запуска'),
+            h('dd', null, diagnostics.logPath || '—')
+        );
+        inner.append(
+            h(
+                'div',
+                { class: 'settings-grid' },
+                h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', null, 'Приложение')), h('div', { class: 'panel-body' }, kv)),
+                h(
+                    'section',
+                    { class: 'panel' },
+                    h('div', { class: 'panel-head' }, h('h2', null, 'Каталог')),
+                    h(
+                        'div',
+                        { class: 'panel-body stack' },
+                        h('p', { class: 'muted small' }, 'Приложение читает servers/inventory.yaml, playbooks, templates, RULES.md и AGENTS.md. Сеть не используется.'),
+                        h(
+                            'div',
+                            { class: 'row' },
+                            action('Открыть инструкции', 'secondary', () => routeHash('#/instructions'), 'instructions'),
+                            action('Проверить каталог', 'secondary', () => routeHash('#/checks'), 'checks')
+                        ),
+                        state.scan && state.scan.legacy_inventory
+                            ? h('div', { class: 'banner' }, icon('warning'), h('div', null, 'Найден старый servers/inventory.md. Его можно перенести в YAML; исходный файл останется на месте.'))
+                            : null,
+                        state.scan && state.scan.legacy_inventory
+                            ? action('Перенести из inventory.md', 'secondary', importLegacy, 'refresh')
+                            : null,
+                        state.mode === 'browser' ? action('Открыть inventory.yaml', 'secondary', pickSingleFile, 'template') : null
+                    )
+                )
+            )
+        );
+        inner.append(
+            h(
+                'div',
+                { class: 'panel panel-body stack' },
+                h('h2', null, 'Чего приложение не делает'),
+                h('p', { class: 'muted small' }, 'Не подключается к серверам, не запускает плейбуки и не отправляет файлы в сеть. Секреты в реестр не записываются.')
+            )
+        );
+        clear($('view')).append(inner);
+        if (state.mode === 'native' && state.adapter && !state.diagnostics) {
+            try {
+                state.diagnostics = await state.adapter.getDiagnostics();
+                if (state.route.name === 'settings') renderSettings();
+            } catch {
+                state.diagnostics = {};
+            }
+        }
+    }
+
+    async function importLegacy() {
+        if (!state.adapter || !state.root) {
+            showToast('Сначала откройте каталог');
+            return;
+        }
+        const legacy = await state.adapter.readLegacyInventory(state.root);
+        if (!legacy || !legacy.ok) {
+            showToast((legacy && legacy.message) || 'Не удалось прочитать inventory.md');
+            return;
+        }
+        const converted = Legacy.convert(legacy.text);
+        if (converted.missingSection || converted.issues.length) {
+            showToast(`Не удалось разобрать старый реестр: ${converted.issues[0] ? converted.issues[0].message : 'нет секции ## Серверы'}`);
+            return;
+        }
+        const hasYaml = Boolean(state.scan && state.scan.has_inventory);
+        showModal({
+            title: 'Перенести inventory.md в YAML?',
+            body: hasYaml
+                ? 'inventory.yaml уже существует и будет заменён. Старый Markdown останется на месте, текущий YAML уйдёт в резервную копию.'
+                : 'Будет создан inventory.yaml. Старый Markdown останется на месте, его можно удалить вручную.',
+            actions: [
+                { label: 'Отмена' },
+                {
+                    label: 'Перенести',
+                    kind: 'primary',
+                    onClick: async () => {
+                        const ok = await persistInventory(converted.text, {
+                            create: !hasYaml,
+                            onSuccess: async () => {
+                                if (state.mode === 'native') await loadNative(state.root);
+                                else if (state.mode === 'browser') await loadBrowser(state.root);
+                                showToast('Реестр перенесён в YAML');
+                            }
+                        });
+                        if (ok) routeHash('#/servers');
+                    }
+                }
+            ]
+        });
+    }
+
+    /* ---------- палитра ---------- */
+
+    function buildPalette() {
+        const items = [
+            { label: 'Обзор', sub: 'Раздел', icon: 'overview', hash: '#/overview' },
+            { label: 'Серверы', sub: 'Раздел', icon: 'server', hash: '#/servers' },
+            { label: 'Плейбуки', sub: 'Раздел', icon: 'playbook', hash: '#/playbooks' },
+            { label: 'Шаблоны', sub: 'Раздел', icon: 'template', hash: '#/templates' },
+            { label: 'Инструкции', sub: 'Раздел', icon: 'instructions', hash: '#/instructions' },
+            { label: 'Проверки', sub: 'Раздел', icon: 'checks', hash: '#/checks' },
+            { label: 'История', sub: 'Раздел', icon: 'history', hash: '#/history' },
+            { label: 'Настройки', sub: 'Раздел', icon: 'settings', hash: '#/settings' }
+        ];
+        for (const server of (state.inventory && state.inventory.servers) || []) {
+            items.push({ label: server.name, sub: 'Сервер', icon: 'server', hash: `#/servers/${encodeURIComponent(server.name)}` });
+        }
+        for (const file of (state.scan && state.scan.files) || []) {
+            if (!['playbook', 'template', 'instructions'].includes(file.kind)) continue;
+            const hash =
+                file.kind === 'playbook'
+                    ? `#/playbooks/${encodeURIComponent(file.rel)}`
+                    : file.kind === 'template'
+                      ? `#/templates/${encodeURIComponent(file.rel)}`
+                      : `#/instructions/${encodeURIComponent(file.rel)}`;
+            items.push({ label: file.title || file.rel, sub: kindLabel(file.kind), icon: file.kind === 'playbook' ? 'playbook' : file.kind === 'template' ? 'template' : 'instructions', hash });
+        }
+        state.palette.items = items;
+    }
+
+    function openPalette() {
+        buildPalette();
+        state.palette.lastFocus = document.activeElement;
+        state.palette.open = true;
+        state.palette.index = 0;
+        $('palette').classList.remove('hidden');
+        $('palette-input').value = '';
+        renderPalette();
+        setTimeout(() => $('palette-input').focus(), 0);
+    }
+
+    function closePalette() {
+        state.palette.open = false;
+        $('palette').classList.add('hidden');
+        $('palette-input').value = '';
+        if (state.palette.lastFocus && typeof state.palette.lastFocus.focus === 'function') state.palette.lastFocus.focus();
+    }
+
+    function renderPalette() {
+        const query = $('palette-input').value.trim().toLowerCase();
+        const items = state.palette.items.filter((item) => !query || `${item.label} ${item.sub}`.toLowerCase().includes(query));
+        state.palette.filtered = items;
+        if (state.palette.index >= items.length) state.palette.index = Math.max(0, items.length - 1);
+        const list = clear($('palette-list'));
+        if (items.length === 0) {
+            list.append(h('div', { class: 'palette-empty' }, 'Ничего не найдено'));
+            return;
+        }
+        items.forEach((item, index) => {
+            const row = h(
+                'button',
+                {
+                    class: 'palette-item',
+                    type: 'button',
+                    role: 'option',
+                    'aria-selected': index === state.palette.index ? 'true' : 'false',
+                    onclick: () => selectPalette(index)
+                },
+                icon(item.icon),
+                h('span', { class: 'palette-item-main' }, h('strong', null, item.label), h('small', null, item.sub)),
+                h('span', { class: 'chip' }, item.hash.replace('#/', ''))
+            );
+            list.append(row);
+        });
+        const active = list.children[state.palette.index];
+        if (active) active.scrollIntoView({ block: 'nearest' });
+    }
+
+    function selectPalette(index) {
+        const item = state.palette.filtered[index];
+        if (!item) return;
+        closePalette();
+        routeHash(item.hash);
+    }
+
+    /* ---------- события ---------- */
+
+    function bindEvents() {
+        window.addEventListener('hashchange', () => {
+            state.route = parseHash();
+            if (state.route.name !== 'servers') state.editing = null;
+            state.docSearch = state.route.name === 'playbooks' || state.route.name === 'templates' || state.route.name === 'instructions' ? state.docSearch : '';
+            renderRoute();
+        });
+        $('catalog-card').addEventListener('click', openCatalog);
+        $('rail-settings').addEventListener('click', () => routeHash('#/settings'));
+        $('modal-close').addEventListener('click', closeModal);
+        $('modal').addEventListener('click', (event) => {
+            if (event.target === $('modal')) closeModal();
+        });
+        $('modal').addEventListener('keydown', trapFocus);
+        $('palette').addEventListener('click', (event) => {
+            if (event.target === $('palette')) closePalette();
+        });
+        $('palette-input').addEventListener('input', () => {
+            state.palette.index = 0;
+            renderPalette();
+        });
+        $('palette-input').addEventListener('keydown', (event) => {
+            if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                state.palette.index = Math.min(state.palette.filtered.length - 1, state.palette.index + 1);
+                renderPalette();
+            } else if (event.key === 'ArrowUp') {
+                event.preventDefault();
+                state.palette.index = Math.max(0, state.palette.index - 1);
+                renderPalette();
+            } else if (event.key === 'Enter') {
+                event.preventDefault();
+                selectPalette(state.palette.index);
+            } else if (event.key === 'Escape') {
+                event.preventDefault();
+                closePalette();
+            }
+        });
+        $('file-input').addEventListener('change', handleFileInput);
+        document.addEventListener('keydown', (event) => {
+            const mod = event.ctrlKey || event.metaKey;
+            if (mod && event.key.toLowerCase() === 'k') {
+                event.preventDefault();
+                if (state.palette.open) closePalette();
+                else openPalette();
+                return;
+            }
+            if (event.key === 'Escape') {
+                if (state.palette.open) {
+                    closePalette();
+                    return;
+                }
+                if (state.modalOpen) {
+                    closeModal();
+                    return;
+                }
+                if (state.editing) {
+                    state.editing = null;
+                    routeHash('#/servers');
+                }
+                return;
+            }
+            if (mod && event.key.toLowerCase() === 's') {
+                if (state.editing) {
+                    event.preventDefault();
+                    saveServerForm();
+                } else if (state.docEditing) {
+                    event.preventDefault();
+                    saveDocEditor(state.docEditing.rel);
+                }
+                return;
+            }
+            if (mod && event.key.toLowerCase() === 'n') {
+                event.preventDefault();
+                routeHash('#/servers/new');
+            }
+        });
+    }
+
+    boot().catch((error) => {
+        showToast(`Ошибка запуска интерфейса: ${error && error.message ? error.message : error}`);
+        renderRoute();
     });
 })();

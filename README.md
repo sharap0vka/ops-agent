@@ -2,14 +2,14 @@
 
 Здесь разрабатывается каталог `ops-agent`: набор правил, скриптов и плейбуков для read-only анализа Linux-серверов (BitrixVM: nginx, Apache mod_php, MySQL/Percona) с отчётом в Obsidian.
 
-**Что переносится на рабочую машину:** только папка `ops-agent/` и собранный GUI `tools/inventory-gui/dist/OpsAgentInventory-win32-x64/`. Всё остальное — среда разработки.
+**Что переносится на рабочую машину:** только папка `ops-agent/` и собранный GUI `tools/inventory-gui/dist/OpsAgentInventory.exe`. Всё остальное — среда разработки.
 
 ## Состав
 
 | Путь | Что это |
 |---|---|
-| `ops-agent/` | продукт: `AGENTS.md`, реестр серверов, шаблон отчёта, скрипты, плейбуки |
-| `tools/inventory-gui/` | Electron-приложение для ведения реестра серверов |
+| `ops-agent/` | продукт: `RULES.md`, `servers/inventory.yaml`, шаблон отчёта, скрипты, плейбуки |
+| `tools/inventory-gui/` | Tauri-консоль каталога: серверы, плейбуки, шаблоны, инструкции, проверки, история |
 | `docs/ops-agent-spec.md` | исходное задание |
 | `docs/dev-notes.md` | карта репозитория, состояние, отложенные решения |
 | `openspec/` | спецификации и планируемые изменения |
@@ -20,24 +20,23 @@
 # синтаксис bash-скриптов
 & "C:\Program Files\Git\bin\bash.exe" -c 'for f in $(find ops-agent/scripts -name "*.sh"); do bash -n "$f" || echo "FAIL $f"; done'
 
-# тесты GUI
-cd tools\inventory-gui; node --test
+# тесты GUI (в песочнице без дочерних процессов)
+cd tools\inventory-gui; node --test --test-isolation=none
+cargo test --manifest-path src-tauri\Cargo.toml
 
 # спецификации
 cmd /c "openspec validate --all --strict"
 ```
 
-## GUI-редактор реестра
+## GUI-консоль каталога
 
 ```powershell
 cd tools\inventory-gui
-npm install
-npm start            # Electron-версия из исходников
-npm run build:web    # один HTML-файл: dist-web/ops-agent-inventory.html
-npm run dist         # портативная папка с .exe
+npm run build:web    # dist-web/ops-agent-inventory.html
+npm run build:app    # dist/OpsAgentInventory.exe
 ```
 
-Для рабочей машины надёжнее веб-версия: `dist-web/ops-agent-inventory.html` открывается двойным щелчком в Chrome/Edge, ничего не устанавливает. Подробности — в [tools/inventory-gui/README.md](tools/inventory-gui/README.md).
+Для рабочей машины основной вариант — `dist/OpsAgentInventory.exe`: один файл, без установки Node.js и Electron. Нужен Microsoft Edge WebView2 Runtime. Веб-версия `dist-web/ops-agent-inventory.html` открывается в Chrome/Edge и работает без установки, но не хранит резервные копии и последний каталог. Подробности — в [tools/inventory-gui/README.md](tools/inventory-gui/README.md).
 
 ## Правила разработки
 

@@ -14,46 +14,74 @@ function withInvoke(handler) {
     return { native: createNative(invoke), calls };
 }
 
-test('вызовы команд идут с ожидаемыми аргументами', async () => {
+test('вызовы команд каталога идут с ожидаемыми аргументами', async () => {
     const { native, calls } = withInvoke((command) => {
-        if (command === 'init_config') return { config: { lastPath: 'C:\\repo\\inventory.md' } };
-        if (command === 'pick_file') return null;
-        if (command === 'get_config') return { lastPath: null };
-        if (command === 'set_config') return { lastPath: 'C:\\repo\\inventory.md' };
-        if (command === 'read_inventory') return { path: 'C:\\repo\\inventory.md', text: 'x', hash: 'h' };
-        if (command === 'write_inventory') return { ok: true, hash: 'h2', backupPath: 'C:\\repo\\inventory.md.bak-1' };
+        if (command === 'init_config') return { config: { lastRoot: 'C:\\repo\\ops-agent' } };
+        if (command === 'pick_catalog') return null;
+        if (command === 'scan_catalog') return { root: 'C:\\repo\\ops-agent', files: [] };
+        if (command === 'read_catalog_file') return { path: 'C:\\repo\\ops-agent\\RULES.md', rel: 'RULES.md', text: 'x', hash: 'h', modified: 1 };
+        if (command === 'write_catalog_file') return { ok: true, hash: 'h2', backupPath: 'C:\\repo\\ops-agent\\RULES.md.bak-1' };
+        if (command === 'list_catalog_backups') return [{ name: 'RULES.md.bak-1', bytes: 1, modified: 1 }];
+        if (command === 'read_catalog_backup') return 'old';
+        if (command === 'read_legacy_inventory') return 'legacy';
+        if (command === 'get_diagnostics') return { version: '0.1.0' };
         throw new Error(`неожиданная команда: ${command}`);
     });
 
     await native.init();
-    await native.pickFile();
-    await native.getConfig();
-    await native.setConfig({ lastPath: 'C:\\repo\\inventory.md' });
-    await native.readInventory('C:\\repo\\inventory.md');
-    await native.writeInventory({ filePath: 'C:\\repo\\inventory.md', text: 'x', expectedHash: 'h', force: false });
+    await native.pickCatalog();
+    await native.scanCatalog('C:\\repo\\ops-agent');
+    await native.readCatalogFile('C:\\repo\\ops-agent', 'RULES.md');
+    await native.writeCatalogFile({
+        root: 'C:\\repo\\ops-agent',
+        rel: 'RULES.md',
+        text: 'x',
+        expectedHash: 'h',
+        force: false
+    });
+    await native.listCatalogBackups('C:\\repo\\ops-agent', 'RULES.md');
+    await native.readCatalogBackup('C:\\repo\\ops-agent', 'RULES.md', 'RULES.md.bak-1');
+    await native.readLegacyInventory('C:\\repo\\ops-agent');
+    await native.getDiagnostics();
 
     assert.deepEqual(
         calls.map((call) => call.command),
-        ['init_config', 'pick_file', 'get_config', 'set_config', 'read_inventory', 'write_inventory']
+        [
+            'init_config',
+            'pick_catalog',
+            'scan_catalog',
+            'read_catalog_file',
+            'write_catalog_file',
+            'list_catalog_backups',
+            'read_catalog_backup',
+            'read_legacy_inventory',
+            'get_diagnostics'
+        ]
     );
-    assert.deepEqual(calls[3].args, { patch: { lastPath: 'C:\\repo\\inventory.md' } });
-    assert.deepEqual(calls[4].args, { path: 'C:\\repo\\inventory.md' });
-    assert.deepEqual(calls[5].args, {
-        payload: { filePath: 'C:\\repo\\inventory.md', text: 'x', expectedHash: 'h', force: false }
+    assert.deepEqual(calls[2].args, { root: 'C:\\repo\\ops-agent' });
+    assert.deepEqual(calls[3].args, { root: 'C:\\repo\\ops-agent', rel: 'RULES.md' });
+    assert.deepEqual(calls[4].args, {
+        payload: {
+            root: 'C:\\repo\\ops-agent',
+            rel: 'RULES.md',
+            text: 'x',
+            expectedHash: 'h',
+            force: false
+        }
     });
 });
 
 test('чтение возвращает текст и хеш', async () => {
-    const { native } = withInvoke(() => ({ path: '/tmp/inventory.md', text: 'текст', hash: 'abc' }));
-    const result = await native.readInventory('/tmp/inventory.md');
-    assert.deepEqual(result, { ok: true, path: '/tmp/inventory.md', text: 'текст', hash: 'abc' });
+    const { native } = withInvoke(() => ({ path: 'x', rel: 'RULES.md', text: 'текст', hash: 'abc', modified: 7 }));
+    const result = await native.readCatalogFile('/root', 'RULES.md');
+    assert.deepEqual(result, { ok: true, path: 'x', rel: 'RULES.md', text: 'текст', hash: 'abc', modified: 7 });
 });
 
 test('ошибка чтения превращается в ok:false', async () => {
     const { native } = withInvoke(() => {
         throw new Error('файл не найден');
     });
-    const result = await native.readInventory('/tmp/missing.md');
+    const result = await native.readCatalogFile('/root', 'missing.md');
     assert.equal(result.ok, false);
     assert.equal(result.code, 'READ_FAILED');
     assert.equal(result.message, 'файл не найден');
@@ -61,7 +89,7 @@ test('ошибка чтения превращается в ok:false', async () 
 
 test('конфликт сохранения передаётся без искажения', async () => {
     const { native } = withInvoke(() => ({ ok: false, code: 'CONFLICT', hash: 'current' }));
-    const result = await native.writeInventory({ filePath: 'x', text: 'y', expectedHash: 'old' });
+    const result = await native.writeCatalogFile({ root: 'x', rel: 'RULES.md', text: 'y', expectedHash: 'old' });
     assert.deepEqual(result, { ok: false, code: 'CONFLICT', hash: 'current' });
 });
 
@@ -69,7 +97,7 @@ test('ошибка записи превращается в ok:false', async () 
     const { native } = withInvoke(() => {
         throw 'нет доступа';
     });
-    const result = await native.writeInventory({ filePath: 'x', text: 'y', expectedHash: 'old' });
+    const result = await native.writeCatalogFile({ root: 'x', rel: 'RULES.md', text: 'y', expectedHash: 'old' });
     assert.equal(result.ok, false);
     assert.equal(result.code, 'WRITE_FAILED');
     assert.equal(result.message, 'нет доступа');

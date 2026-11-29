@@ -2,7 +2,7 @@
   "name": "ops-agent-inventory-gui",
   "version": "0.1.0",
   "private": true,
-  "description": "GUI-редактор реестра серверов ops-agent",
+  "description": "Консоль каталога ops-agent: YAML-реестр, плейбуки, шаблоны, инструкции, проверки и история",
   "author": "ops-agent",
   "license": "UNLICENSED",
   "scripts": {

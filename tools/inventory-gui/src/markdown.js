@@ -1,103 +1,115 @@
 (function (root, factory) {
-    let api;
-    if (typeof module === 'object' && module.exports) api = factory(require('./schema'));
-    else api = factory(root.OpsSchema);
+    const api = factory();
     if (typeof module === 'object' && module.exports) module.exports = api;
-    else root.OpsMarkdown = api;
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (Schema) {
+    else root.OpsLegacyMarkdown = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
     'use strict';
 
     /**
-     * Разбор и сборка inventory.md.
-     * Гарантия: всё, что выше секции "## Серверы" и ниже неё, возвращается как есть.
+     * Разбор старого servers/inventory.md — только для импорта в YAML.
+     * Новый реестр этот формат не использует.
      */
 
-    const { FIELDS, isTodo } = Schema;
+    const LEGACY_FIELDS = [
+        { key: 'fqdn', label: 'Имя (hostname/FQDN)' },
+        { key: 'roles', label: 'Роли' },
+        { key: 'os', label: 'ОС' },
+        { key: 'ssh', label: 'SSH' },
+        { key: 'siteUrl', label: 'URL сайта' },
+        { key: 'nginxAccess', label: 'nginx access log' },
+        { key: 'nginxError', label: 'nginx error log' },
+        {
+            key: 'nginxFormat',
+            label: 'nginx log_format (есть ли `$request_time`, `$upstream_response_time`)'
+        },
+        { key: 'modPhp', label: 'PHP: работает как Apache mod_php (да / нет)' },
+        { key: 'apacheAccess', label: 'Apache access log' },
+        { key: 'apacheError', label: 'Apache error log' },
+        { key: 'apacheFormat', label: 'Apache LogFormat (есть ли `%D` или `%T` — время обработки)' },
+        { key: 'phpError', label: 'PHP error log' },
+        {
+            key: 'mysqlSlow',
+            label: "MySQL slow log (путь или «определять через `SHOW VARIABLES LIKE 'slow_query_log_file'`»)"
+        },
+        { key: 'mysqlVersion', label: 'MySQL/Percona версия' },
+        { key: 'performanceSchema', label: '`performance_schema`' },
+        {
+            key: 'mysqlOptionsFile',
+            label: 'Файл опций клиента MySQL (`$HOME/.ops-agent.my.cnf`, права 600)'
+        },
+        { key: 'backupDir', label: 'Каталог резервных копий' },
+        { key: 'cronSource', label: 'Источник cron (пользователь / файлы)' },
+        { key: 'tablePrefix', label: 'Префикс таблиц Bitrix (обычно `b_`)' },
+        { key: 'notes', label: 'Примечания' }
+    ];
 
-    const SECTION_RE = /^##\s+Серверы\s*$/;
-    const SERVER_RE = /^###\s+(.+?)\s*$/;
-    const LABELS_DESC = [...FIELDS].sort((a, b) => b.label.length - a.label.length);
+    const LABELS = [...LEGACY_FIELDS].sort((a, b) => b.label.length - a.label.length);
 
     function detectEol(text) {
         return /\r\n/.test(text) ? '\r\n' : '\n';
     }
 
-    function matchField(line) {
-        for (const field of LABELS_DESC) {
-            const prefix = `- ${field.label}:`;
-            if (line.startsWith(prefix)) {
-                return { key: field.key, value: line.slice(prefix.length).trim() };
-            }
-        }
-        return null;
-    }
-
     function parse(raw) {
         if (typeof raw !== 'string') throw new TypeError('ожидался текст файла');
-
         const bom = raw.charCodeAt(0) === 0xfeff;
         const text = bom ? raw.slice(1) : raw;
         const eol = detectEol(text);
-        const normalized = text.replace(/\r\n/g, '\n');
-        const lines = normalized.split('\n');
-        const endsWithNewline = normalized.endsWith('\n');
+        const lines = text.replace(/\r\n/g, '\n').split('\n');
+        const issues = [];
 
-        const sectionIdx = lines.findIndex((line) => SECTION_RE.test(line));
-        if (sectionIdx === -1) {
+        const sectionIndex = lines.findIndex((line) => /^##\s+Серверы\s*$/.test(line));
+        if (sectionIndex === -1) {
             return {
                 bom,
                 eol,
                 missingSection: true,
-                head: normalized,
-                tail: '',
                 servers: [],
                 duplicateNames: [],
-                outerServers: []
+                issues: [{ line: 1, message: 'нет секции "## Серверы"' }]
             };
         }
 
-        const head = lines.slice(0, sectionIdx + 1).join('\n');
-        const outerServers = lines
-            .slice(0, sectionIdx)
-            .filter((line) => /^###\s+/.test(line))
-            .map((line) => line.replace(/^###\s+/, '').trim())
-            .filter((name) => name !== '' && name !== '<имя сервера>');
-
-        let endIdx = lines.length;
-        for (let i = sectionIdx + 1; i < lines.length; i += 1) {
+        let endIndex = lines.length;
+        for (let i = sectionIndex + 1; i < lines.length; i += 1) {
             if (/^##\s+/.test(lines[i])) {
-                endIdx = i;
+                endIndex = i;
                 break;
             }
         }
 
-        const sectionLines = lines.slice(sectionIdx + 1, endIdx);
-        const tail = lines.slice(endIdx).join('\n');
-
         const servers = [];
-        const strayLines = [];
-        let current = null;
+        const outerServers = [];
+        for (let i = 0; i < sectionIndex; i += 1) {
+            const match = lines[i].match(/^###\s+(.+?)\s*$/);
+            if (match && match[1] !== '<имя сервера>') outerServers.push(match[1]);
+        }
 
-        for (const line of sectionLines) {
-            const serverMatch = line.match(SERVER_RE);
+        let current = null;
+        for (let i = sectionIndex + 1; i < endIndex; i += 1) {
+            const line = lines[i];
+            const lineNo = i + 1;
+            const serverMatch = line.match(/^###\s+(.+?)\s*$/);
             if (serverMatch) {
-                if (current) servers.push(current);
-                current = { name: serverMatch[1], fields: {}, extraLines: [] };
+                current = { name: serverMatch[1], fields: {}, extraLines: [], line: lineNo };
+                servers.push(current);
                 continue;
             }
             if (!current) {
-                if (line.trim() !== '') strayLines.push(line);
+                if (line.trim() !== '') issues.push({ line: lineNo, message: 'строка вне записи сервера' });
                 continue;
             }
-            const matched = matchField(line);
-            if (matched) current.fields[matched.key] = matched.value;
-            else current.extraLines.push(line);
-        }
-        if (current) servers.push(current);
-
-        for (const server of servers) {
-            while (server.extraLines.length > 0 && server.extraLines[server.extraLines.length - 1].trim() === '') {
-                server.extraLines.pop();
+            let matched = null;
+            for (const field of LABELS) {
+                const prefix = `- ${field.label}:`;
+                if (line.startsWith(prefix)) {
+                    matched = { key: field.key, value: line.slice(prefix.length).trim() };
+                    break;
+                }
+            }
+            if (matched) {
+                current.fields[matched.key] = matched.value;
+            } else if (line.trim() !== '') {
+                current.extraLines.push(line);
             }
         }
 
@@ -108,47 +120,22 @@
             else seen.set(server.name, true);
         }
 
-        return { bom, eol, missingSection: false, head, tail, servers, duplicateNames, outerServers, endsWithNewline, strayLines };
+        return { bom, eol, missingSection: false, servers, outerServers, duplicateNames, issues };
     }
 
-    function serialize(doc) {
-        if (!doc || doc.missingSection) {
-            throw new Error('в файле нет секции "## Серверы" — сохранять нечего');
-        }
-
-        const parts = [doc.head];
-        for (const server of doc.servers) {
-            parts.push('');
-            parts.push(`### ${server.name}`);
-            for (const field of FIELDS) {
-                const raw = (server.fields || {})[field.key];
-                const value = typeof raw === 'string' ? raw.trim() : '';
-                parts.push(value === '' ? `- ${field.label}:` : `- ${field.label}: ${value}`);
-            }
-            for (const extra of server.extraLines || []) {
-                parts.push(extra);
-            }
-        }
-
-        let out = parts.join('\n').replace(/\n+$/, '');
-
-        if (doc.tail) {
-            out += `\n\n${doc.tail.replace(/^\n+/, '')}`;
-        } else if (doc.endsWithNewline) {
-            out += '\n';
-        }
-
-        out = out.replace(/\n/g, doc.eol || '\n');
-        return doc.bom ? `\ufeff${out}` : out;
+    function stripTicks(value) {
+        return String(value == null ? '' : value)
+            .trim()
+            .replace(/^`+|`+$/g, '')
+            .trim();
     }
 
     function todoCount(server) {
-        return FIELDS.filter((field) => {
-            const raw = (server.fields || {})[field.key] || '';
-            const value = String(raw).trim().replace(/^`+|`+$/g, '').trim();
-            return value === '' || isTodo(value);
+        return LEGACY_FIELDS.filter((field) => {
+            const value = stripTicks((server.fields || {})[field.key]);
+            return value === '' || /^TODO\(user\)/i.test(value);
         }).length;
     }
 
-    return { parse, serialize, todoCount, detectEol };
+    return { LEGACY_FIELDS, parse, todoCount, stripTicks, detectEol };
 });

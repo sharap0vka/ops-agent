@@ -3,4 +3,6 @@ dist/
 dist-web/
 src-tauri/target/
 src-tauri/gen/
+.taste-skill/
+shots/
 *.log

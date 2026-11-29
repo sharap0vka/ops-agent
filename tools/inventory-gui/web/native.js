@@ -30,22 +30,61 @@
             init: () => call('init_config'),
             getConfig: () => call('get_config'),
             setConfig: (patch) => call('set_config', { patch }),
-            pickFile: () => call('pick_file'),
-            readInventory: async (filePath) => {
+            getDiagnostics: () => call('get_diagnostics'),
+            pickCatalog: () => call('pick_catalog'),
+            scanCatalog: async (root) => {
                 try {
-                    const result = await call('read_inventory', { path: filePath });
-                    return { ok: true, path: result.path, text: result.text, hash: result.hash };
+                    return await call('scan_catalog', { root });
+                } catch (error) {
+                    return { ok: false, code: 'SCAN_FAILED', message: normalizeError(error) };
+                }
+            },
+            readCatalogFile: async (root, rel) => {
+                try {
+                    const result = await call('read_catalog_file', { root, rel });
+                    return {
+                        ok: true,
+                        path: result.path,
+                        rel: result.rel,
+                        text: result.text,
+                        hash: result.hash,
+                        modified: result.modified
+                    };
                 } catch (error) {
                     return { ok: false, code: 'READ_FAILED', message: normalizeError(error) };
                 }
             },
-            writeInventory: async (payload) => {
+            writeCatalogFile: async (payload) => {
                 try {
-                    const result = await call('write_inventory', { payload });
+                    const result = await call('write_catalog_file', { payload });
                     if (result && typeof result === 'object') return result;
                     return { ok: false, code: 'WRITE_FAILED', message: 'пустой ответ нативного слоя' };
                 } catch (error) {
                     return { ok: false, code: 'WRITE_FAILED', message: normalizeError(error) };
+                }
+            },
+            listCatalogBackups: async (root, rel) => {
+                try {
+                    const backups = await call('list_catalog_backups', { root, rel });
+                    return { ok: true, backups: Array.isArray(backups) ? backups : [] };
+                } catch (error) {
+                    return { ok: false, code: 'BACKUP_FAILED', message: normalizeError(error), backups: [] };
+                }
+            },
+            readCatalogBackup: async (root, rel, name) => {
+                try {
+                    const text = await call('read_catalog_backup', { root, rel, name });
+                    return { ok: true, text };
+                } catch (error) {
+                    return { ok: false, code: 'BACKUP_FAILED', message: normalizeError(error) };
+                }
+            },
+            readLegacyInventory: async (root) => {
+                try {
+                    const text = await call('read_legacy_inventory', { root });
+                    return { ok: true, text };
+                } catch (error) {
+                    return { ok: false, code: 'READ_FAILED', message: normalizeError(error) };
                 }
             }
         };

@@ -16,7 +16,7 @@
 
 ## 3. Входные параметры
 
-- Сервер (имя из `servers/inventory.md`).
+- Сервер (имя из `servers/inventory.yaml`).
 - Период (`--minutes`, по умолчанию 120).
 - Путь access-лога nginx и error-лога nginx — из реестра.
 - Есть ли в `log_format` поле `$request_time` — из реестра.

@@ -17,7 +17,7 @@
 
 ## 3. Входные параметры
 
-- Сервер из `servers/inventory.md`, окно `--minutes` (по умолчанию 60).
+- Сервер из `servers/inventory.yaml`, окно `--minutes` (по умолчанию 60).
 - Пути access-лога и error-лога Apache из реестра.
 - Есть ли в `LogFormat` поле `%D` (время в микросекундах) — из реестра.
 - Значение `MaxRequestWorkers` и путь конфигурации Apache — `TODO(user)` в реестре, если не заполнены.

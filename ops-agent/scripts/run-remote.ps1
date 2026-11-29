@@ -9,7 +9,7 @@
     ничего не копируется, временных файлов не создаётся.
 
 .PARAMETER Server
-    Имя сервера из servers/inventory.md (hostname или FQDN).
+    Имя сервера из servers/inventory.yaml (hostname или FQDN).
 
 .PARAMETER Script
     Путь к скрипту внутри каталога scripts/ (например logs\nginx-status-summary.sh).
@@ -30,7 +30,7 @@
     .\run-remote.ps1 -Server web01 -Script logs\nginx-status-summary.sh -Args "--minutes 120"
 
 .ASSUMPTIONS
-    OpenSSH-клиент ssh доступен в PATH; сервер упомянут в servers/inventory.md;
+    OpenSSH-клиент ssh доступен в PATH; сервер упомянут в servers/inventory.yaml;
     учётная запись на сервере работает только на чтение.
 #>
 [CmdletBinding()]
@@ -60,15 +60,15 @@ if (-not (Get-Command ssh -ErrorAction SilentlyContinue)) {
 
 $root = Split-Path -Parent $PSScriptRoot
 $scriptsRoot = [IO.Path]::GetFullPath((Join-Path $root 'scripts'))
-$inventoryPath = Join-Path (Join-Path $root 'servers') 'inventory.md'
+$inventoryPath = Join-Path (Join-Path $root 'servers') 'inventory.yaml'
 
 # --- Сервер должен быть в реестре -------------------------------------------
 if (-not (Test-Path -LiteralPath $inventoryPath -PathType Leaf)) {
     Stop-WithError "Не найден реестр серверов: $inventoryPath"
 }
-$entryPattern = '(?m)^###\s+' + [regex]::Escape($Server) + '\s*$'
+$entryPattern = '(?m)^\s*-\s+name:\s*' + [regex]::Escape($Server) + '\s*(?:#.*)?$'
 if (-not (Select-String -LiteralPath $inventoryPath -Pattern $entryPattern -Quiet)) {
-    Stop-WithError "Сервер '$Server' не найден в реестре $inventoryPath. Сверь имя или добавь запись по шаблону."
+    Stop-WithError "Сервер '$Server' не найден в реестре $inventoryPath. Сверь имя или добавь запись в YAML."
 }
 
 # --- Скрипт должен лежать внутри scripts/ -----------------------------------

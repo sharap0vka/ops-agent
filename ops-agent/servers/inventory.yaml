@@ -1,0 +1,27 @@
+# Реестр серверов ops-agent.
+# Неизвестное значение — строка, начинающаяся с "TODO(user):".
+# Секреты не хранятся: только место, где лежит ключ.
+version: 1
+servers:
+  - name: example-web01
+    fqdn: "TODO(user): FQDN"
+    roles: "TODO(user): Роли"
+    os: "TODO(user): ОС"
+    ssh: "TODO(user): SSH: пользователь / порт / где живёт ключ"
+    site_url: "TODO(user): URL сайта"
+    nginx_access: "TODO(user): nginx access log"
+    nginx_error: "TODO(user): nginx error log"
+    nginx_log_format: "TODO(user): nginx log_format"
+    mod_php: "TODO(user): PHP работает как Apache mod_php"
+    apache_access: "TODO(user): Apache access log"
+    apache_error: "TODO(user): Apache error log"
+    apache_log_format: "TODO(user): Apache LogFormat"
+    php_error: "TODO(user): PHP error log"
+    mysql_slow: "TODO(user): MySQL slow log"
+    mysql_version: "TODO(user): MySQL/Percona версия"
+    performance_schema: "TODO(user): performance_schema"
+    mysql_options_file: "TODO(user): Файл опций клиента MySQL"
+    backup_dir: "TODO(user): Каталог резервных копий"
+    cron_source: "TODO(user): Источник cron"
+    table_prefix: "TODO(user): Префикс таблиц Bitrix"
+    notes: "TODO(user): Примечания"

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod catalog;
 mod commands;
 mod config;
 mod save;
@@ -39,9 +40,9 @@ fn main() {
             }
 
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("ops-agent — Серверы")
-                .inner_size(1180.0, 820.0)
-                .min_inner_size(940.0, 620.0)
+                .title("ops-agent — каталог")
+                .inner_size(1280.0, 860.0)
+                .min_inner_size(960.0, 640.0)
                 .center()
                 .data_directory(webview_dir)
                 .build();
@@ -61,9 +62,14 @@ fn main() {
             commands::init_config,
             commands::get_config,
             commands::set_config,
-            commands::pick_file,
-            commands::read_inventory,
-            commands::write_inventory,
+            commands::pick_catalog,
+            commands::scan_catalog,
+            commands::read_catalog_file,
+            commands::write_catalog_file,
+            commands::list_catalog_backups,
+            commands::read_catalog_backup,
+            commands::read_legacy_inventory,
+            commands::get_diagnostics,
         ])
         .run(tauri::generate_context!());
 

@@ -6,14 +6,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const PACKAGE_PATH = path.join(__dirname, '..', 'package.json');
+const HTML_PATH = path.join(__dirname, '..', 'dist-web', 'ops-agent-inventory.html');
+const TAURI_HTML_PATH = path.join(__dirname, '..', 'dist-web', 'index.html');
 
 test('package.json без BOM, без Electron и со скриптами сборки', () => {
     const bytes = fs.readFileSync(PACKAGE_PATH);
-    assert.notDeepEqual(
-        Array.from(bytes.slice(0, 3)),
-        [0xef, 0xbb, 0xbf],
-        'в package.json попал BOM: инструменты не смогут его разобрать'
-    );
+    assert.notDeepEqual(Array.from(bytes.slice(0, 3)), [0xef, 0xbb, 0xbf], 'в package.json попал BOM');
     const parsed = JSON.parse(bytes.toString('utf8'));
     assert.equal(parsed.name, 'ops-agent-inventory-gui');
     assert.ok(parsed.scripts['build:web'], 'должен быть скрипт build:web');
@@ -21,26 +19,28 @@ test('package.json без BOM, без Electron и со скриптами сбо
     assert.equal(parsed.devDependencies, undefined, 'Electron больше не нужен');
 });
 
-test('собранный HTML существует и содержит интерфейс', (t) => {
-    const htmlPath = path.join(__dirname, '..', 'dist-web', 'ops-agent-inventory.html');
-    if (!fs.existsSync(htmlPath)) {
+test('собранный HTML содержит интерфейс, новые токены и не содержит чекбоксов', (t) => {
+    if (!fs.existsSync(HTML_PATH)) {
         t.skip('веб-версия не собрана: npm run build:web');
         return;
     }
-    const html = fs.readFileSync(htmlPath, 'utf8');
-    assert.ok(html.includes('data-app-ready') || html.includes('OpsSchema'), 'в HTML должны быть встроены модули');
+    const html = fs.readFileSync(HTML_PATH, 'utf8');
+    assert.ok(html.includes('data-app-ready') || html.includes('OpsSchema'), 'модули должны быть встроены');
     assert.ok(!html.includes('/*__CSS__*/'), 'маркеры шаблона должны быть заменены');
-    assert.ok(html.includes('--accent: #5B4BE0'), 'стили дизайна должны быть встроены');
+    assert.ok(html.includes('--accent: #1f6b4f'), 'зелёный акцент должен быть встроен');
+    assert.ok(!html.includes('#5B4BE0'), 'старый фиолетовый акцент не должен остаться');
+    assert.ok(!/type=["']checkbox["']/i.test(html), 'в интерфейсе не должно быть чекбоксов');
     assert.ok(html.includes('Content-Security-Policy'), 'браузерная версия должна нести мета-CSP');
 });
 
-test('HTML для Tauri собран без мета-CSP', (t) => {
-    const htmlPath = path.join(__dirname, '..', 'dist-web', 'index.html');
-    if (!fs.existsSync(htmlPath)) {
+test('HTML для Tauri собран без мета-CSP и содержит нативный адаптер', (t) => {
+    if (!fs.existsSync(TAURI_HTML_PATH)) {
         t.skip('Tauri-версия не собрана: npm run build:web');
         return;
     }
-    const html = fs.readFileSync(htmlPath, 'utf8');
+    const html = fs.readFileSync(TAURI_HTML_PATH, 'utf8');
     assert.ok(!html.includes('Content-Security-Policy'), 'политику задаёт tauri.conf.json');
     assert.ok(html.includes('OpsNative'), 'нативный адаптер должен быть встроен');
+    assert.ok(html.includes('OpsBrowser'), 'браузерный адаптер должен быть встроен');
+    assert.ok(!/type=["']checkbox["']/i.test(html), 'в интерфейсе не должно быть чекбоксов');
 });

@@ -1,5 +1,7 @@
 # Спецификация: каталог `ops-agent` для read-only анализа серверов
 
+> Историческое исходное задание. Актуальный формат реестра — `servers/inventory.yaml` (см. `openspec/specs/server-inventory` и `openspec/changes/redesign-catalog-console`). Упоминания `inventory.md` ниже оставлены как история решения.
+
 ## 0. Как работать с этим документом
 
 Ты — coding-агент. Твоя задача — создать на этом компьютере каталог `ops-agent/` по описанию ниже.
