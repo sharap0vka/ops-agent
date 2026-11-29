@@ -32,11 +32,12 @@ cmd /c "openspec validate --all --strict"
 ```powershell
 cd tools\inventory-gui
 npm install
-npm start          # запуск из исходников
-npm run dist       # сборка портативной папки с .exe
+npm start            # Electron-версия из исходников
+npm run build:web    # один HTML-файл: dist-web/ops-agent-inventory.html
+npm run dist         # портативная папка с .exe
 ```
 
-Подробности — в [tools/inventory-gui/README.md](tools/inventory-gui/README.md).
+Для рабочей машины надёжнее веб-версия: `dist-web/ops-agent-inventory.html` открывается двойным щелчком в Chrome/Edge, ничего не устанавливает. Подробности — в [tools/inventory-gui/README.md](tools/inventory-gui/README.md).
 
 ## Правила разработки
 

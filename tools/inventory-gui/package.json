@@ -1,18 +1,19 @@
-{
-  "name": "ops-agent-inventory-gui",
-  "version": "0.1.0",
-  "private": true,
-  "description": "GUI-редактор реестра серверов ops-agent",
-  "main": "main.js",
-  "author": "ops-agent",
-  "license": "UNLICENSED",
-  "scripts": {
-    "start": "electron .",
-    "test": "node --test",
-    "dist": "electron-packager . \"OpsAgentInventory\" --platform=win32 --arch=x64 --out=dist --overwrite --asar --ignore=\"^/dist\" --ignore=\"^/test\""
-  },
-  "devDependencies": {
-    "@electron/packager": "^18.3.0",
-    "electron": "22.3.27"
-  }
+﻿{
+    "name":  "ops-agent-inventory-gui",
+    "version":  "0.1.0",
+    "private":  true,
+    "description":  "GUI-СЂРµРґР°РєС‚РѕСЂ СЂРµРµСЃС‚СЂР° СЃРµСЂРІРµСЂРѕРІ ops-agent",
+    "main":  "main.js",
+    "author":  "ops-agent",
+    "license":  "UNLICENSED",
+    "scripts":  {
+                    "start":  "electron .",
+                    "test":  "node --test",
+                    "dist":  "electron-packager . \"OpsAgentInventory\" --platform=win32 --arch=x64 --out=dist --overwrite --asar --ignore=\"^/dist\" --ignore=\"^/test\"",
+                    "build:web":  "node build-web.js"
+                },
+    "devDependencies":  {
+                            "@electron/packager":  "^18.3.0",
+                            "electron":  "22.3.27"
+                        }
 }

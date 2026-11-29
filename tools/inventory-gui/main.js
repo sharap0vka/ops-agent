@@ -38,6 +38,22 @@ process.on('unhandledRejection', (reason) => {
 
 startupLog(`start electron=${process.versions.electron} node=${process.versions.node} argv=${JSON.stringify(process.argv)}`);
 
+/* Простая форма не нуждается в GPU; на защищённых машинах GPU-процесс часто и роняет окно. */
+try {
+    app.disableHardwareAcceleration();
+    startupLog('hardware acceleration disabled');
+} catch (error) {
+    startupLog(`disableHardwareAcceleration failed: ${error.message}`);
+}
+
+let heartbeat = 0;
+const heartbeatTimer = setInterval(() => {
+    heartbeat += 1;
+    startupLog(`alive ${heartbeat * 300}ms`);
+    if (heartbeat >= 20) clearInterval(heartbeatTimer);
+}, 300);
+heartbeatTimer.unref?.();
+
 function configPath() {
     return path.join(app.getPath('userData'), 'config.json');
 }
@@ -71,7 +87,9 @@ function createWindow() {
             preload: path.join(__dirname, 'preload.js'),
             contextIsolation: true,
             nodeIntegration: false,
-            sandbox: true
+            /* sandbox выключен осознанно: на защищённых машинах рендерер падает с launch-failed (exitCode 18).
+               Окно грузит только локальные файлы, внешних источников нет. */
+            sandbox: false
         }
     });
     mainWindow.once('ready-to-show', () => {
@@ -89,6 +107,12 @@ function createWindow() {
         startupLog('window closed');
         mainWindow = null;
     });
+    mainWindow.on('close', () => startupLog('window close requested'));
+    mainWindow.on('unresponsive', () => startupLog('window unresponsive'));
+    mainWindow.on('responsive', () => startupLog('window responsive'));
+    if (mainWindow.webContents) {
+        mainWindow.webContents.on('crashed', () => startupLog('webContents: crashed'));
+    }
     mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'))
         .then(() => startupLog('loadFile: ok'))
         .catch((error) => startupLog(`loadFile failed: ${error.message}`));
@@ -98,6 +122,10 @@ function createWindow() {
 app.on('child-process-gone', (_event, details) => {
     startupLog(`child-process-gone: ${JSON.stringify(details)}`);
 });
+app.on('before-quit', () => startupLog('app: before-quit'));
+app.on('will-quit', () => startupLog('app: will-quit'));
+app.on('quit', () => startupLog('app: quit'));
+process.on('exit', (code) => startupLog(`process exit code=${code}`));
 
 app.whenReady().then(() => {
     startupLog('app: ready');
