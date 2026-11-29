@@ -8,7 +8,7 @@
 
 ### Requirement: Отчёт сохраняется под предсказуемым именем
 
-Отчёт SHALL сохраняться в `reports/` с именем `YYYY-MM-DD_<server>_<scenario>.md`, где `<scenario>` — один из `nginx-5xx`, `php-fpm-load`, `mysql-slow-queries`, `mysql-health`, `incident-timeline`, `disk-audit`.
+Отчёт SHALL сохраняться в `reports/` с именем `YYYY-MM-DD_<server>_<scenario>.md`, где `<scenario>` — один из `nginx-5xx`, `apache-php-load`, `mysql-slow-queries`, `mysql-health`, `incident-timeline`, `disk-audit`, `bitrix-availability`, `bitrix-agents-cron`, `bitrix-backup`.
 
 #### Scenario: Первый отчёт за день
 
@@ -19,6 +19,11 @@
 
 - **WHEN** сценарий не входит в фиксированный список
 - **THEN** агент не сохраняет отчёт под произвольным именем, а сообщает о неизвестном сценарии
+
+#### Scenario: Отчёт по проверке Bitrix
+
+- **WHEN** выполняется плейбук `bitrix-agents-cron`
+- **THEN** отчёт сохраняется как `YYYY-MM-DD_<server>_bitrix-agents-cron.md`
 
 ### Requirement: Существующий отчёт не перезаписывается
 

@@ -11,6 +11,33 @@ const { validateServer } = require('./src/validate');
 
 let mainWindow = null;
 
+/* Диагностический журнал запуска: если окно не открылось, причина будет здесь. */
+function startupLog(message) {
+    try {
+        const dir = app.getPath('userData');
+        fs.mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, 'startup.log');
+        const line = `${new Date().toISOString()} ${message}\n`;
+        fs.appendFileSync(file, line, 'utf8');
+        const stat = fs.statSync(file);
+        if (stat.size > 256 * 1024) {
+            const tail = fs.readFileSync(file, 'utf8').split('\n').slice(-200).join('\n');
+            fs.writeFileSync(file, tail, 'utf8');
+        }
+    } catch {
+        /* журнал не должен мешать запуску */
+    }
+}
+
+process.on('uncaughtException', (error) => {
+    startupLog(`uncaughtException: ${error && error.stack ? error.stack : error}`);
+});
+process.on('unhandledRejection', (reason) => {
+    startupLog(`unhandledRejection: ${reason && reason.stack ? reason.stack : reason}`);
+});
+
+startupLog(`start electron=${process.versions.electron} node=${process.versions.node} argv=${JSON.stringify(process.argv)}`);
+
 function configPath() {
     return path.join(app.getPath('userData'), 'config.json');
 }
@@ -31,6 +58,7 @@ function saveConfig(patch) {
 }
 
 function createWindow() {
+    startupLog('createWindow: start');
     mainWindow = new BrowserWindow({
         width: 1180,
         height: 820,
@@ -38,6 +66,7 @@ function createWindow() {
         minHeight: 620,
         backgroundColor: '#F6F6F7',
         title: 'ops-agent — Серверы',
+        show: false,
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
             contextIsolation: true,
@@ -45,13 +74,33 @@ function createWindow() {
             sandbox: true
         }
     });
-    mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+    mainWindow.once('ready-to-show', () => {
+        startupLog('createWindow: ready-to-show');
+        mainWindow.show();
+    });
+    mainWindow.webContents.on('did-finish-load', () => startupLog('webContents: did-finish-load'));
+    mainWindow.webContents.on('preload-error', (_event, preloadPath, error) => {
+        startupLog(`preload-error ${preloadPath}: ${error && error.message}`);
+    });
+    mainWindow.webContents.on('render-process-gone', (_event, details) => {
+        startupLog(`render-process-gone: ${JSON.stringify(details)}`);
+    });
     mainWindow.on('closed', () => {
+        startupLog('window closed');
         mainWindow = null;
     });
+    mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'))
+        .then(() => startupLog('loadFile: ok'))
+        .catch((error) => startupLog(`loadFile failed: ${error.message}`));
+    startupLog('createWindow: done');
 }
 
+app.on('child-process-gone', (_event, details) => {
+    startupLog(`child-process-gone: ${JSON.stringify(details)}`);
+});
+
 app.whenReady().then(() => {
+    startupLog('app: ready');
     createWindow();
     app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0) createWindow();

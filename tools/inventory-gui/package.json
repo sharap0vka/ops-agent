@@ -2,7 +2,7 @@
   "name": "ops-agent-inventory-gui",
   "version": "0.1.0",
   "private": true,
-  "description": "GUI-редактор реестра серверов ops-agent (read-only каталог не меняет)",
+  "description": "GUI-редактор реестра серверов ops-agent",
   "main": "main.js",
   "author": "ops-agent",
   "license": "UNLICENSED",
@@ -13,6 +13,6 @@
   },
   "devDependencies": {
     "@electron/packager": "^18.3.0",
-    "electron": "^33.0.0"
+    "electron": "22.3.27"
   }
 }

@@ -8,7 +8,7 @@
 
 ### Requirement: Реестр содержит одинаковый набор полей для каждого сервера
 
-`servers/inventory.md` SHALL содержать для каждого сервера одни и те же поля: имя (hostname/FQDN), роли, ОС, SSH-пользователя, порт и указание, где живёт ключ, пути access/error-логов nginx и Apache, пути лога и slow-лога PHP-FPM, путь slow-лога MySQL, формат access-лога nginx с наличием `request_time` и `upstream_response_time`, версию MySQL/Percona, включённость `performance_schema`, путь к файлу опций клиента MySQL и примечания.
+`servers/inventory.md` SHALL содержать для каждого сервера одни и те же поля: имя (hostname/FQDN), роли, ОС, SSH-пользователя, порт и указание, где живёт ключ, URL сайта, пути access/error-логов nginx и Apache, подтверждение, что PHP работает как Apache mod_php, путь PHP error-лога, путь slow-лога MySQL, поля времени в логах, версию MySQL/Percona, включённость `performance_schema`, путь к файлу опций клиента MySQL, каталог резервных копий, источник cron, префикс таблиц Bitrix и примечания.
 
 #### Scenario: Добавление сервера в реестр
 
@@ -19,6 +19,11 @@
 
 - **WHEN** путь slow-лога MySQL неизвестен
 - **THEN** в поле указано правило «определять через `SHOW VARIABLES LIKE 'slow_query_log_file'`», а не придуманный путь
+
+#### Scenario: Сервер без PHP-FPM
+
+- **WHEN** PHP на сервере работает как модуль Apache
+- **THEN** в записи нет полей slow-лога PHP-FPM, а вместо них указан путь PHP error-лога и подтверждение mod_php
 
 ### Requirement: Неизвестные значения помечаются TODO(user)
 
