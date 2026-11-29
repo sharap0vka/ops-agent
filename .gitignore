@@ -2,7 +2,7 @@
 .dsh-project-memory/
 
 # Отчёты и секреты (у рантайм-каталога свой .gitignore, этот — на случай копирования)
-reports/
+reports/*
 *.log
 *.pem
 *.key
