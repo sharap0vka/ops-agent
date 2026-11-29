@@ -47,7 +47,7 @@
 
 - Формат: `templates/report.md`, язык — русский.
 - Место: `reports/YYYY-MM-DD_<server>_<scenario>.md`.
-- Сценарий: `nginx-5xx`, `php-fpm-load`, `mysql-slow-queries`, `mysql-health`, `incident-timeline`, `disk-audit`.
+- Сценарий: `nginx-5xx`, `apache-php-load`, `mysql-slow-queries`, `mysql-health`, `incident-timeline`, `disk-audit`, `bitrix-availability`, `bitrix-agents-cron`, `bitrix-backup`.
 - Не перезаписывай файлы: при совпадении имени добавь `-2`, затем `-3`.
 - Секции: Краткий итог → Факты → Гипотезы → Рекомендации для человека → Доказательства → Ограничения.
 

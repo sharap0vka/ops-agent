@@ -1,7 +1,7 @@
 ---
 date: YYYY-MM-DD
 server: <имя>
-scenario: <nginx-5xx | php-fpm-load | mysql-slow-queries | mysql-health | incident-timeline | disk-audit>
+scenario: <nginx-5xx | apache-php-load | mysql-slow-queries | mysql-health | incident-timeline | disk-audit | bitrix-availability | bitrix-agents-cron | bitrix-backup>
 period: <например "2026-11-29 10:00–12:00">
 status: <ok | warning | critical | insufficient-data>
 tags: [ops-report]
