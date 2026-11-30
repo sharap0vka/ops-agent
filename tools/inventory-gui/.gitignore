@@ -4,5 +4,7 @@ dist-web/
 src-tauri/target/
 src-tauri/gen/
 .taste-skill/
+.chrome-profile/
+.tmp/
 shots/
 *.log

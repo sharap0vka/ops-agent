@@ -5,8 +5,24 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta http-equiv="Content-Security-Policy"
           content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
-    <meta name="theme-color" content="#181817">
+    <meta name="theme-color" id="theme-color" content="#f1ede4">
     <title>ops-agent — каталог</title>
+    <script>
+/* Тема применяется до первой отрисовки: без вспышки светлой/тёмной. */
+(function () {
+    var mode = 'auto';
+    try {
+        var saved = localStorage.getItem('ops-agent-theme');
+        if (saved === 'light' || saved === 'dark' || saved === 'auto') mode = saved;
+    } catch (error) { /* localStorage может быть недоступен */ }
+    var dark = mode === 'dark';
+    if (mode === 'auto') {
+        try { dark = window.matchMedia('(prefers-color-scheme: dark)').matches; } catch (error) { dark = false; }
+    }
+    document.documentElement.setAttribute('data-theme-mode', mode);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+})();
+    </script>
     <style>
 /*__CSS__*/
     </style>
@@ -29,6 +45,9 @@
     <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3z"/></symbol>
     <symbol id="i-command" viewBox="0 0 24 24"><path d="M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6Z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7Z"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 9v5M12 17h.01"/></symbol>
     <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
     <symbol id="i-warning" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 9v5M12 17h.01"/></symbol>
@@ -41,24 +60,33 @@
 <div class="app">
     <aside class="rail">
         <div class="brand">
-            <span class="brand-mark" aria-hidden="true">◇</span>
+            <span class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m12 3.5 8 4.3-8 4.3-8-4.3 8-4.3Z"/>
+                    <path d="m4 12.1 8 4.3 8-4.3"/>
+                    <path d="m4 16.6 8 4.3 8-4.3"/>
+                </svg>
+            </span>
             <span class="brand-copy"><strong>ops-agent</strong><small>каталог</small></span>
         </div>
-        <nav class="nav" aria-label="Разделы каталога">
-            <a class="nav-item" href="#/overview" data-nav="overview" aria-label="Обзор"><svg class="icon"><use href="#i-overview"/></svg><span>Обзор</span></a>
-            <a class="nav-item" href="#/servers" data-nav="servers" aria-label="Серверы"><svg class="icon"><use href="#i-server"/></svg><span>Серверы</span><span class="nav-count" id="nav-servers"></span></a>
-            <a class="nav-item" href="#/playbooks" data-nav="playbooks" aria-label="Плейбуки"><svg class="icon"><use href="#i-playbook"/></svg><span>Плейбуки</span><span class="nav-count" id="nav-playbooks"></span></a>
-            <a class="nav-item" href="#/templates" data-nav="templates" aria-label="Шаблоны"><svg class="icon"><use href="#i-template"/></svg><span>Шаблоны</span><span class="nav-count" id="nav-templates"></span></a>
-            <a class="nav-item" href="#/instructions" data-nav="instructions" aria-label="Инструкции"><svg class="icon"><use href="#i-instructions"/></svg><span>Инструкции</span></a>
-            <a class="nav-item" href="#/checks" data-nav="checks" aria-label="Проверки"><svg class="icon"><use href="#i-checks"/></svg><span>Проверки</span><span class="nav-count nav-count-warn" id="nav-checks"></span></a>
-            <a class="nav-item" href="#/history" data-nav="history" aria-label="История"><svg class="icon"><use href="#i-history"/></svg><span>История</span></a>
-        </nav>
+        <button class="catalog-card" id="catalog-card" type="button">
+            <span class="catalog-dot" id="catalog-dot"></span>
+            <span class="catalog-copy"><small>Открытый каталог</small><strong id="catalog-name">не открыт</strong></span>
+            <svg class="icon"><use href="#i-folder"/></svg>
+        </button>
+        <div>
+            <div class="nav-label">Рабочая область</div>
+            <nav class="nav" aria-label="Разделы каталога">
+                <a class="nav-item" href="#/overview" data-nav="overview" aria-label="Обзор"><svg class="icon"><use href="#i-overview"/></svg><span>Обзор</span></a>
+                <a class="nav-item" href="#/servers" data-nav="servers" aria-label="Серверы"><svg class="icon"><use href="#i-server"/></svg><span>Серверы</span><span class="nav-count" id="nav-servers"></span></a>
+                <a class="nav-item" href="#/playbooks" data-nav="playbooks" aria-label="Плейбуки"><svg class="icon"><use href="#i-playbook"/></svg><span>Плейбуки</span><span class="nav-count" id="nav-playbooks"></span></a>
+                <a class="nav-item" href="#/templates" data-nav="templates" aria-label="Шаблоны"><svg class="icon"><use href="#i-template"/></svg><span>Шаблоны</span><span class="nav-count" id="nav-templates"></span></a>
+                <a class="nav-item" href="#/instructions" data-nav="instructions" aria-label="Инструкции"><svg class="icon"><use href="#i-instructions"/></svg><span>Инструкции</span></a>
+                <a class="nav-item" href="#/checks" data-nav="checks" aria-label="Проверки"><svg class="icon"><use href="#i-checks"/></svg><span>Проверки</span><span class="nav-count nav-count-warn" id="nav-checks"></span></a>
+                <a class="nav-item" href="#/history" data-nav="history" aria-label="История"><svg class="icon"><use href="#i-history"/></svg><span>История</span></a>
+            </nav>
+        </div>
         <div class="rail-foot">
-            <button class="catalog-card" id="catalog-card" type="button">
-                <span class="catalog-dot" id="catalog-dot"></span>
-                <span class="catalog-copy"><small>Каталог</small><strong id="catalog-name">не открыт</strong></span>
-                <svg class="icon"><use href="#i-folder"/></svg>
-            </button>
             <button class="nav-item nav-item-quiet" id="rail-settings" type="button" data-nav="settings" aria-label="Настройки"><svg class="icon"><use href="#i-settings"/></svg><span>Настройки</span></button>
             <p class="rail-hint">Локально. Без сети и подключений к серверам.</p>
         </div>
@@ -67,8 +95,19 @@
     <div class="workspace">
         <header class="topbar">
             <div class="topbar-title">
+                <span class="eyebrow">ops-agent<span class="sep">/</span>каталог</span>
                 <h1 id="page-title">Обзор</h1>
                 <p id="page-subtitle" class="subtitle"></p>
+            </div>
+            <div class="topbar-tools">
+                <button class="tool-btn" id="palette-open" type="button" aria-label="Командная палитра" title="Командная палитра (Ctrl+K)">
+                    <svg class="icon"><use href="#i-command"/></svg><span class="tool-key">Ctrl K</span>
+                </button>
+                <div class="theme-switch" role="group" aria-label="Тема оформления">
+                    <button class="theme-btn" type="button" data-theme-value="light" aria-pressed="false" title="Светлая тема" aria-label="Светлая тема"><svg class="icon"><use href="#i-sun"/></svg></button>
+                    <button class="theme-btn" type="button" data-theme-value="auto" aria-pressed="true" title="Системная тема" aria-label="Системная тема"><svg class="icon"><use href="#i-monitor"/></svg></button>
+                    <button class="theme-btn" type="button" data-theme-value="dark" aria-pressed="false" title="Тёмная тема" aria-label="Тёмная тема"><svg class="icon"><use href="#i-moon"/></svg></button>
+                </div>
             </div>
             <div class="topbar-actions" id="topbar-actions"></div>
         </header>

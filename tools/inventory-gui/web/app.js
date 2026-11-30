@@ -12,8 +12,10 @@
     const browser = !native && window.OpsBrowser ? window.OpsBrowser.createBrowserAdapter() : null;
 
     const INVENTORY_REL = 'servers/inventory.yaml';
+    const THEME_KEY = 'ops-agent-theme';
     const $ = (id) => document.getElementById(id);
     const SVG_NS = 'http://www.w3.org/2000/svg';
+    const themeMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
     const state = {
         adapter: null,
@@ -83,6 +85,42 @@
     function clear(node) {
         while (node.firstChild) node.removeChild(node.firstChild);
         return node;
+    }
+
+    /* ---------- тема ---------- */
+
+    function themeMode() {
+        const value = document.documentElement.getAttribute('data-theme-mode');
+        return value === 'light' || value === 'dark' || value === 'auto' ? value : 'auto';
+    }
+
+    function applyTheme(mode, options = {}) {
+        const safe = mode === 'light' || mode === 'dark' || mode === 'auto' ? mode : 'auto';
+        const dark = safe === 'dark' || (safe === 'auto' && themeMedia && themeMedia.matches);
+        document.documentElement.setAttribute('data-theme-mode', safe);
+        document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+        const meta = $('theme-color');
+        if (meta) meta.setAttribute('content', dark ? '#0c0d0b' : '#f1ede4');
+        for (const button of document.querySelectorAll('.theme-btn')) {
+            button.setAttribute('aria-pressed', button.dataset.themeValue === safe ? 'true' : 'false');
+        }
+        if (options.persist !== false) {
+            try {
+                localStorage.setItem(THEME_KEY, safe);
+            } catch {
+                /* тема останется в рамках сессии */
+            }
+        }
+    }
+
+    function initTheme() {
+        applyTheme(themeMode(), { persist: false });
+        if (!themeMedia) return;
+        const onChange = () => {
+            if (themeMode() === 'auto') applyTheme('auto', { persist: false });
+        };
+        if (typeof themeMedia.addEventListener === 'function') themeMedia.addEventListener('change', onChange);
+        else if (typeof themeMedia.addListener === 'function') themeMedia.addListener(onChange);
     }
 
     function plural(n, one, few, many) {
@@ -285,6 +323,7 @@
     }
 
     async function boot() {
+        initTheme();
         bindEvents();
         state.route = parseHash();
         if (window.OpsFixture) {
@@ -695,10 +734,10 @@
         const stats = h(
             'div',
             { class: 'stat-grid' },
-            stat('Серверы', String(servers.length), `${plural(servers.length, 'запись', 'записи', 'записей')} в реестре`),
-            stat('Заполнено', `${percent}%`, `${filled} из ${totalFields} полей`),
-            stat('TODO', String(todos), `${plural(todos, 'поле', 'поля', 'полей')} ждут ответа`),
-            stat('Плейбуки', String(playbooks), `${templates} ${plural(templates, 'шаблон', 'шаблона', 'шаблонов')}`)
+            stat('Серверы', String(servers.length), `${plural(servers.length, 'запись', 'записи', 'записей')} в реестре`, 'server'),
+            stat('Заполнено', `${percent}%`, `${filled} из ${totalFields} полей`, 'checks'),
+            stat('TODO', String(todos), `${plural(todos, 'поле', 'поля', 'полей')} ждут ответа`, 'warning'),
+            stat('Плейбуки', String(playbooks), `${templates} ${plural(templates, 'шаблон', 'шаблона', 'шаблонов')}`, 'playbook')
         );
         inner.append(stats);
 
@@ -772,7 +811,7 @@
         const counts = Object.fromEntries(ROLES.map((role) => [role, 0]));
         for (const server of servers) for (const role of server.roles || []) if (counts[role] !== undefined) counts[role] += 1;
         const totalRoles = Object.values(counts).reduce((sum, value) => sum + value, 0);
-        const colors = ['var(--accent)', '#6d8f7b', '#a98d5f', '#7d8794', '#b08b6b'];
+        const colors = ['var(--role-1)', 'var(--role-2)', 'var(--role-3)', 'var(--role-4)', 'var(--role-5)'];
         const bar = h('div', { class: 'role-bar' });
         ROLES.forEach((role, index) => {
             if (!counts[role]) return;
@@ -818,9 +857,10 @@
             h(
                 'div',
                 { class: 'overview-grid' },
-                h('div', { class: 'overview-stack' }, readiness, attention),
+                h('div', { class: 'overview-stack' }, readiness),
                 h('div', { class: 'overview-stack' }, roles, recent)
-            )
+            ),
+            attention
         );
         inner.append(
             h(
@@ -828,17 +868,23 @@
                 { class: 'panel quick-actions' },
                 action('Добавить сервер', 'primary', () => routeHash('#/servers/new'), 'plus'),
                 action('Открыть инструкции', 'secondary', () => routeHash('#/instructions'), 'instructions'),
-                action('Проверить каталог', 'secondary', () => routeHash('#/checks'), 'checks')
+                action('Проверить каталог', 'secondary', () => routeHash('#/checks'), 'checks'),
+                h('span', { class: 'quick-hint' }, 'Ctrl K — все разделы')
             )
         );
         clear($('view')).append(inner);
     }
 
-    function stat(label, value, note) {
+    function stat(label, value, note, iconName) {
         return h(
             'div',
             { class: 'stat' },
-            h('div', { class: 'stat-label' }, label),
+            h(
+                'div',
+                { class: 'stat-head' },
+                h('div', { class: 'stat-label' }, label),
+                iconName ? h('span', { class: 'stat-icon', 'aria-hidden': 'true' }, icon(iconName)) : null
+            ),
             h('div', { class: 'stat-value' }, value),
             h('div', { class: 'stat-note' }, note)
         );
@@ -1962,6 +2008,10 @@
         });
         $('catalog-card').addEventListener('click', openCatalog);
         $('rail-settings').addEventListener('click', () => routeHash('#/settings'));
+        $('palette-open').addEventListener('click', openPalette);
+        for (const button of document.querySelectorAll('.theme-btn')) {
+            button.addEventListener('click', () => applyTheme(button.dataset.themeValue));
+        }
         $('modal-close').addEventListener('click', closeModal);
         $('modal').addEventListener('click', (event) => {
             if (event.target === $('modal')) closeModal();

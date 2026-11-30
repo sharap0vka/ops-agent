@@ -27,7 +27,12 @@ test('собранный HTML содержит интерфейс, новые т
     const html = fs.readFileSync(HTML_PATH, 'utf8');
     assert.ok(html.includes('data-app-ready') || html.includes('OpsSchema'), 'модули должны быть встроены');
     assert.ok(!html.includes('/*__CSS__*/'), 'маркеры шаблона должны быть заменены');
-    assert.ok(html.includes('--accent: #1f6b4f'), 'зелёный акцент должен быть встроен');
+    assert.ok(html.includes('--accent: #2b6249'), 'зелёный акцент должен быть встроен');
+    assert.ok(html.includes(':root[data-theme="dark"]'), 'тёмная тема должна быть встроена');
+    assert.ok(html.includes('--canvas: #0c0d0b'), 'тёмный canvas должен быть встроен');
+    assert.ok(html.includes('data-theme-value="dark"'), 'переключатель темы должен быть в разметке');
+    assert.ok(html.includes('ops-agent-theme'), 'тема должна сохраняться в localStorage');
+    assert.ok(html.includes('prefers-color-scheme'), 'системная тема должна учитываться');
     assert.ok(!html.includes('#5B4BE0'), 'старый фиолетовый акцент не должен остаться');
     assert.ok(!/type=["']checkbox["']/i.test(html), 'в интерфейсе не должно быть чекбоксов');
     assert.ok(html.includes('Content-Security-Policy'), 'браузерная версия должна нести мета-CSP');
