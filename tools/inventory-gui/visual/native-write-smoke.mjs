@@ -61,15 +61,8 @@ await send('Runtime.enable');
 await waitFor("document.body && document.body.dataset.appReady === '1'");
 await evaluate("location.hash = '#/servers/example-web01'");
 await waitFor("document.querySelector('#f-os')");
-
-if (await evaluate("document.querySelector('#f-os').disabled")) {
-    await evaluate(`(() => {
-        const field = document.querySelector('#f-os').closest('.field');
-        const button = [...field.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Значение');
-        button.click();
-    })()`);
-    await waitFor("document.querySelector('#f-os').disabled === false");
-}
+await waitFor("document.querySelector('#f-os').disabled === false");
+assert.match(await evaluate("document.querySelector('#f-os').placeholder"), /^TODO\(user\): ОС$/);
 
 await evaluate(`(() => {
     const input = document.querySelector('#f-os');

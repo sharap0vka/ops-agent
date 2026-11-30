@@ -1158,7 +1158,6 @@
                                     else current.splice(index, 1);
                                     server.roles = current.length ? current : null;
                                     renderChips();
-                                    updateUnknownButton();
                                 }
                             },
                             role
@@ -1166,22 +1165,8 @@
                     );
                 }
             };
-            const unknownButton = h('button', {
-                class: 'chip chip-button',
-                type: 'button',
-                'aria-pressed': unknown ? 'true' : 'false',
-                onclick: () => {
-                    server.roles = null;
-                    renderChips();
-                    updateUnknownButton();
-                }
-            }, 'Неизвестно');
-            const updateUnknownButton = () => {
-                const isNull = !Array.isArray(server.roles) || server.roles.length === 0;
-                unknownButton.setAttribute('aria-pressed', isNull ? 'true' : 'false');
-            };
             renderChips();
-            wrapper.append(label, h('div', { class: 'field-control' }, chips, h('div', { class: 'row' }, unknownButton)), h('div', { class: 'field-hint' }, 'Можно выбрать несколько ролей.'), error);
+            wrapper.append(label, h('div', { class: 'field-control' }, chips), h('div', { class: 'field-hint' }, 'Можно выбрать несколько ролей.'), error);
             return wrapper;
         }
 
@@ -1193,7 +1178,6 @@
                 for (const button of seg.querySelectorAll('button[data-value]')) {
                     button.setAttribute('aria-pressed', button.dataset.value === next ? 'true' : 'false');
                 }
-                unknownButton.setAttribute('aria-pressed', isUnknownValue(next) ? 'true' : 'false');
             };
             for (const option of options) {
                 seg.append(
@@ -1203,68 +1187,29 @@
                             type: 'button',
                             'data-value': option,
                             'aria-pressed': stripTicks(value) === option ? 'true' : 'false',
-                            onclick: () => setValue(option)
+                            onclick: () => setValue(stripTicks(server.fields[field.key]) === option ? '' : option)
                         },
                         option
                     )
                 );
             }
-            const unknownButton = h(
-                'button',
-                {
-                    class: 'chip chip-button',
-                    type: 'button',
-                    'aria-pressed': unknown ? 'true' : 'false',
-                    onclick: () => {
-                        server.fields[field.key] = todoFor(field);
-                        for (const button of seg.querySelectorAll('button')) button.setAttribute('aria-pressed', 'false');
-                        unknownButton.setAttribute('aria-pressed', 'true');
-                    }
-                },
-                'Неизвестно'
-            );
-            wrapper.append(label, h('div', { class: 'field-control' }, seg, h('div', { class: 'row' }, unknownButton)), h('div', { class: 'field-hint' }, field.hint || ''), error);
+            wrapper.append(label, h('div', { class: 'field-control' }, seg), h('div', { class: 'field-hint' }, field.hint || ''), error);
             return wrapper;
         }
 
+        const placeholder = unknown ? todoFor(field) : '';
+        const valueProp = unknown ? '' : value;
         const control =
             field.kind === 'textarea'
-                ? h('textarea', { class: 'textarea', id: `f-${field.key}`, name: field.key, spellcheck: 'false', disabled: unknown, placeholder: unknown ? todoFor(field) : '', value: unknown ? '' : value })
-                : h('input', { class: 'input', id: `f-${field.key}`, name: field.key, type: 'text', spellcheck: 'false', autocomplete: 'off', disabled: unknown, placeholder: unknown ? todoFor(field) : '', value: unknown ? '' : value });
+                ? h('textarea', { class: 'textarea', id: `f-${field.key}`, name: field.key, spellcheck: 'false', placeholder, value: valueProp })
+                : h('input', { class: 'input', id: `f-${field.key}`, name: field.key, type: 'text', spellcheck: 'false', autocomplete: 'off', placeholder, value: valueProp });
         control.addEventListener('input', () => {
             server.fields[field.key] = control.value;
         });
-        const unknownButton = h(
-            'button',
-            {
-                class: 'chip chip-button',
-                type: 'button',
-                'aria-pressed': unknown ? 'true' : 'false',
-                onclick: () => {
-                    const nowUnknown = isUnknownValue(server.fields[field.key]);
-                    if (nowUnknown) {
-                        server.fields[field.key] = '';
-                        control.disabled = false;
-                        control.value = '';
-                        control.placeholder = '';
-                        unknownButton.setAttribute('aria-pressed', 'false');
-                        control.focus();
-                    } else {
-                        server.fields[field.key] = todoFor(field);
-                        control.disabled = true;
-                        control.value = '';
-                        control.placeholder = todoFor(field);
-                        unknownButton.setAttribute('aria-pressed', 'true');
-                    }
-                    unknownButton.textContent = isUnknownValue(server.fields[field.key]) ? 'Значение' : 'Неизвестно';
-                }
-            },
-            unknown ? 'Значение' : 'Неизвестно'
-        );
         wrapper.append(
             label,
             h('div', { class: 'field-control' }, control),
-            h('div', { class: 'row' }, unknownButton, field.hint ? h('span', { class: 'field-hint' }, field.hint) : null),
+            field.hint ? h('div', { class: 'field-hint' }, field.hint) : null,
             error
         );
         return wrapper;
