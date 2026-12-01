@@ -1,7 +1,7 @@
 (function () {
     'use strict';
 
-    const { FIELDS, GROUPS, ROLES, isTodo, todoFor, fieldByKey, emptyServer } = window.OpsSchema;
+    const { FIELDS, GROUPS, ROLES, isTodo, todoFor, fieldByKey, emptyServer, normalizeLogs, fieldVisible } = window.OpsSchema;
     const Yaml = window.OpsYaml;
     const Validate = window.OpsValidate;
     const Legacy = window.OpsLegacy;
@@ -298,12 +298,11 @@
         });
     }
 
-    function trapFocus(event) {
-        if (event.key !== 'Tab' || !state.modalOpen) return;
-        const container = $('modal');
+    function trapFocusIn(container, event) {
+        if (event.key !== 'Tab') return;
         const nodes = Array.from(
             container.querySelectorAll('button, input, textarea, select, a[href], [tabindex]:not([tabindex="-1"])')
-        ).filter((node) => !node.disabled);
+        ).filter((node) => !node.disabled && node.offsetParent !== null);
         if (nodes.length === 0) return;
         const first = nodes[0];
         const last = nodes[nodes.length - 1];
@@ -314,6 +313,11 @@
             event.preventDefault();
             first.focus();
         }
+    }
+
+    function trapFocus(event) {
+        if (event.key !== 'Tab' || !state.modalOpen) return;
+        trapFocusIn($('modal'), event);
     }
 
     /* ---------- загрузка каталога ---------- */
@@ -644,6 +648,7 @@
         setActiveNav(state.route.name);
         $('view').scrollTop = 0;
         if (!state.root && state.mode !== 'file' && state.route.name !== 'settings') {
+            syncServerDrawer();
             renderOnboarding();
             return;
         }
@@ -653,7 +658,7 @@
                 break;
             case 'servers':
                 renderServers();
-                break;
+                return;
             case 'playbooks':
                 renderDocs('playbook', state.route.param, 'Плейбуки');
                 break;
@@ -675,6 +680,7 @@
             default:
                 renderOverview();
         }
+        syncServerDrawer();
     }
 
     function renderOnboarding() {
@@ -981,11 +987,10 @@
         inner.append(toolbar);
         const listPanel = h('section', { class: 'panel list-panel' });
         listPanel.append(h('div', { class: 'list-rows', id: 'server-list' }));
-        const editorPanel = h('section', { class: 'panel editor-panel', id: 'server-editor' });
-        inner.append(h('div', { class: 'split' }, listPanel, editorPanel));
+        inner.append(listPanel);
         clear($('view')).append(inner);
         renderServerList();
-        renderEditorPanel();
+        syncServerDrawer();
     }
 
     function renderServerList() {
@@ -1000,12 +1005,17 @@
         for (const server of visible) {
             const todos = serverTodoCount(server);
             const active = state.route.name === 'servers' && state.route.param === server.name;
+            const done = Yaml.filledCount(server);
+            const pct = Math.round((done / FIELDS.length) * 100);
+            const roleChips = h('span', { class: 'role-chips' });
+            for (const role of server.roles || []) roleChips.append(h('span', { class: 'badge badge-accent' }, role));
             const row = h(
                 'button',
                 {
-                    class: `list-row${active ? ' active' : ''}`,
+                    class: `list-row server-row${active ? ' active' : ''}`,
                     type: 'button',
-                    onclick: () => routeHash(`#/servers/${encodeURIComponent(server.name)}`)
+                    'data-server': server.name,
+                    onclick: () => openServer(server.name)
                 },
                 h(
                     'div',
@@ -1016,9 +1026,22 @@
                         h('span', { class: 'truncate' }, server.name),
                         todos === 0 ? h('span', { class: 'badge badge-ok' }, 'готов') : h('span', { class: 'badge badge-warn' }, `${todos} TODO`)
                     ),
-                    h('div', { class: 'list-row-meta' }, [server.roles ? server.roles.join(', ') : 'роли не заданы', stripTicks(server.fields.os)].filter(Boolean).join(' · '))
+                    h(
+                        'div',
+                        { class: 'list-row-meta' },
+                        roleChips,
+                        server.roles && server.roles.length ? null : h('span', { class: 'muted' }, 'роли не заданы'),
+                        h('span', { class: 'row-sep', 'aria-hidden': 'true' }, '·'),
+                        h('span', { class: 'truncate' }, stripTicks(server.fields.os) || 'ОС не задана')
+                    )
                 ),
-                h('span', { class: 'list-row-side' }, `${Yaml.filledCount(server)}/${FIELDS.length}`)
+                h(
+                    'span',
+                    { class: 'list-row-side' },
+                    h('div', { class: `progress${pct < 50 ? ' warn' : ''}` }, h('span', { style: `width:${pct}%` })),
+                    h('small', null, `${done}/${FIELDS.length}`)
+                ),
+                icon('chevron')
             );
             list.append(row);
         }
@@ -1042,42 +1065,80 @@
         return state.editing;
     }
 
+    /** Открыть редактор сервера в боковой панели справа. */
+    function openServer(name) {
+        routeHash(`#/servers/${encodeURIComponent(name)}`);
+    }
+
+    function closeServerDrawer() {
+        state.editing = null;
+        state.lastFocus = null;
+        syncServerDrawer();
+        if (state.route.name === 'servers' && state.route.param) routeHash('#/servers');
+    }
+
+    function drawerIsOpen() {
+        const drawer = $('server-drawer');
+        return Boolean(drawer && !drawer.classList.contains('hidden'));
+    }
+
+    /** Привести панель в соответствие с текущим маршрутом. */
+    function syncServerDrawer() {
+        const drawer = $('server-drawer');
+        if (!drawer) return;
+        const param = state.route.name === 'servers' ? state.route.param : null;
+        if (!param) {
+            if (!drawer.classList.contains('hidden')) {
+                drawer.classList.add('hidden');
+                drawer.removeAttribute('data-open');
+                document.body.classList.remove('drawer-open');
+                if (state.lastFocus && typeof state.lastFocus.focus === 'function') state.lastFocus.focus();
+                state.lastFocus = null;
+            }
+            return;
+        }
+        const wasOpen = !drawer.classList.contains('hidden');
+        if (!wasOpen) {
+            state.lastFocus = document.activeElement;
+            drawer.classList.remove('hidden');
+            document.body.classList.add('drawer-open');
+        }
+        drawer.setAttribute('data-open', '1');
+        renderEditorPanel();
+        if (!wasOpen) {
+            const first = drawer.querySelector('.drawer-body button, .drawer-body input, .drawer-body textarea, .drawer-body select, .drawer-head button');
+            const target = drawer.querySelector('#f-name') || first;
+            if (target && typeof target.focus === 'function') target.focus();
+        }
+    }
+
     function renderEditorPanel() {
         const panel = $('server-editor');
         if (!panel) return;
         clear(panel);
         const param = state.route.param;
-        if (!param) {
-            panel.append(
-                h(
-                    'div',
-                    { class: 'empty' },
-                    icon('server'),
-                    h('h2', null, 'Выберите сервер'),
-                    h('p', null, 'Или добавьте новую запись в реестр.')
-                )
-            );
-            return;
-        }
+        if (!param) return;
         const editing = ensureEditing(param === 'new' ? null : param);
         if (!editing) {
             panel.append(viewEmpty('Сервер не найден', 'Возможно, запись переименовали или удалили.'));
+            panel.append(h('div', { class: 'drawer-foot' }, h('button', { class: 'btn btn-secondary', type: 'button', onclick: closeServerDrawer }, 'Закрыть')));
             return;
         }
         const server = editing.server;
         const header = h(
             'header',
-            { class: 'editor-head' },
+            { class: 'drawer-head' },
             h(
                 'div',
-                null,
+                { class: 'drawer-title' },
+                h('span', { class: 'eyebrow' }, editing.isNew ? 'Новый сервер' : `Правка ${INVENTORY_REL}`),
                 h('h2', null, editing.isNew ? 'Новый сервер' : server.name || 'Без имени'),
-                h('p', { class: 'subtitle' }, editing.isNew ? 'Заполните известное; неизвестное можно отметить' : `Правка ${INVENTORY_REL}`)
+                h('p', { class: 'subtitle' }, editing.isNew ? 'Заполните известное; пустое сохранится как TODO(user)' : stripTicks(server.fields.fqdn) || 'FQDN не задан')
             ),
-            h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Закрыть', onclick: () => routeHash('#/servers') }, icon('x'))
+            h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Закрыть', title: 'Закрыть (Esc)', onclick: closeServerDrawer }, icon('x'))
         );
         panel.append(header);
-        const body = h('div', { class: 'editor-body' });
+        const body = h('div', { class: 'drawer-body' });
         const form = h('div', { class: 'form-grid' });
         const nameField = h(
             'div',
@@ -1090,27 +1151,54 @@
                 spellcheck: 'false',
                 autocomplete: 'off',
                 value: server.name,
-                placeholder: 'web01',
+                placeholder: 'srv-pd-tst-dca',
                 oninput: (event) => {
                     server.name = event.target.value;
+                    const title = panel.querySelector('.drawer-title h2');
+                    if (title) title.textContent = server.name || 'Без имени';
                 }
             }),
             h('div', { class: 'field-hint' }, 'Используется в run-remote.ps1 как -Server. Латиница, цифры, точка, дефис, подчёркивание.'),
             h('div', { class: 'field-error', id: 'e-name', 'data-field': 'name' })
         );
         form.append(nameField);
+        form.append(
+            h(
+                'div',
+                { class: 'form-note field-wide' },
+                'Пустые поля сохранятся как ',
+                h('code', null, 'TODO(user)'),
+                ' — так в реестре помечается неизвестное. Примеры в полях не подставляются, кроме стандартных путей логов.'
+            )
+        );
         for (const group of GROUPS) {
             const groupFields = FIELDS.filter((field) => field.group === group.key);
             if (groupFields.length === 0) continue;
-            form.append(h('div', { class: 'form-section field-wide' }, h('div', { class: 'form-section-title' }, group.title)));
-            for (const field of groupFields) form.append(fieldRow(field, editing));
+            const roleGated = groupFields.some((field) => Array.isArray(field.requiresRoles) && field.requiresRoles.length);
+            const section = h(
+                'div',
+                { class: 'form-section field-wide', dataset: { group: group.key } },
+                h('div', { class: 'form-section-title' }, group.title),
+                group.description ? h('p', { class: 'form-section-desc' }, group.description) : null,
+                roleGated ? h('p', { class: 'form-section-note', dataset: { roleNote: group.key } }) : null
+            );
+            form.append(section);
+            for (const field of groupFields) {
+                const row = fieldRow(field, editing);
+                row.dataset.fieldGroup = field.group;
+                row.dataset.fieldKey = field.key;
+                if (Array.isArray(field.requiresRoles) && field.requiresRoles.length) {
+                    row.dataset.requiresRoles = field.requiresRoles.join(' ');
+                }
+                form.append(row);
+            }
         }
         body.append(form);
         body.append(h('div', { class: 'form-errors', id: 'form-errors' }));
         panel.append(body);
         const foot = h(
             'footer',
-            { class: 'editor-foot' },
+            { class: 'drawer-foot' },
             h(
                 'div',
                 { class: 'row' },
@@ -1122,21 +1210,72 @@
             h(
                 'div',
                 { class: 'row' },
-                h('button', { class: 'btn btn-secondary', type: 'button', onclick: () => routeHash('#/servers') }, 'Отмена'),
+                h('button', { class: 'btn btn-secondary', type: 'button', onclick: closeServerDrawer }, 'Отмена'),
                 h('button', { class: 'btn btn-primary', type: 'button', onclick: saveServerForm }, icon('save'), h('span', null, 'Сохранить'))
             )
         );
         panel.append(foot);
+        syncRoleVisibility();
+    }
+
+    /**
+     * Показать/скрыть поля и группы по ролям. Скрытие — только визуальное:
+     * значение остаётся в server.fields и пишется в YAML как есть.
+     */
+    function syncRoleVisibility() {
+        const editing = state.editing;
+        if (!editing) return;
+        const roles = editing.server.roles;
+        const roleList = Array.isArray(roles) ? roles.filter(Boolean) : [];
+        for (const row of document.querySelectorAll('#server-editor [data-requires-roles]')) {
+            const allowed = row.dataset.requiresRoles.split(' ').filter(Boolean);
+            const visible = roleList.length === 0 || allowed.some((role) => roleList.includes(role));
+            row.hidden = !visible;
+        }
+        for (const section of document.querySelectorAll('#server-editor .form-section[data-group]')) {
+            const rows = [...section.parentNode.querySelectorAll(`[data-field-group="${section.dataset.group}"]`)];
+            const anyVisible = rows.some((row) => !row.hidden);
+            section.hidden = rows.length > 0 && !anyVisible;
+            const note = section.querySelector('[data-role-note]');
+            if (note) {
+                const groupFields = FIELDS.filter((field) => field.group === section.dataset.group && field.requiresRoles);
+                const roleWords = [...new Set(groupFields.flatMap((field) => field.requiresRoles))];
+                note.textContent = `Видно у серверов с ролью ${roleWords.join(', ')}. Скрытые значения остаются в YAML.`;
+                note.hidden = false;
+            }
+        }
+        const status = $('form-status');
+        if (status) status.textContent = `${Yaml.todoCount(editing.server)} TODO`;
+        const summary = document.querySelector('[data-role-summary]');
+        if (summary) {
+            const hidden = [...document.querySelectorAll('#server-editor [data-requires-roles]')].filter((row) => row.hidden);
+            clear(summary);
+            if (roleList.length === 0) {
+                summary.append(h('span', { class: 'role-gate-hint' }, 'Пока роли не выбраны, показаны все поля.'));
+            } else if (hidden.length) {
+                const titles = [...new Set(hidden.map((row) => FIELDS.find((field) => field.key === row.dataset.fieldKey)?.label).filter(Boolean))];
+                summary.append(h('span', { class: 'role-gate-hint' }, `Скрыто по ролям: ${titles.slice(0, 3).join(', ')}${titles.length > 3 ? ' и другие' : ''}`));
+            } else {
+                summary.append(h('span', { class: 'role-gate-hint' }, 'Все поля доступны для выбранных ролей.'));
+            }
+        }
     }
 
     function fieldRow(field, editing) {
         const server = editing.server;
-        const value = field.kind === 'roles' ? server.roles : server.fields[field.key];
-        const unknown = field.kind === 'roles' ? !Array.isArray(value) || value.length === 0 : isUnknownValue(value);
-        const wide = ['notes', 'ssh', 'mysqlSlow', 'nginxFormat', 'apacheFormat', 'siteUrl'].includes(field.key);
-        const wrapper = h('div', { class: `field${wide ? ' field-wide' : ''}` });
+        const value = field.kind === 'logs' ? normalizeLogs(server.fields[field.key]) : field.kind === 'roles' ? server.roles : server.fields[field.key];
+        const unknown =
+            field.kind === 'roles'
+                ? !Array.isArray(value) || value.length === 0
+                : field.kind === 'logs'
+                  ? false
+                  : isUnknownValue(value);
+        const wrapper = h('div', { class: `field${field.wide ? ' field-wide' : ''}` });
         const error = h('div', { class: 'field-error', 'data-field': field.key });
         const label = h('label', { class: 'field-label', for: `f-${field.key}` }, field.label);
+        if (field.kind === 'radio' || field.kind === 'version' || field.kind === 'logs') label.removeAttribute('for');
+        const hintText = field.hint || (unknown ? 'Не заполнено — сохранится как TODO(user)' : '');
+        const hintNode = hintText ? h('div', { class: 'field-hint' }, hintText) : null;
 
         if (field.kind === 'roles') {
             const chips = h('div', { class: 'chips' });
@@ -1158,6 +1297,7 @@
                                     else current.splice(index, 1);
                                     server.roles = current.length ? current : null;
                                     renderChips();
+                                    syncRoleVisibility();
                                 }
                             },
                             role
@@ -1166,18 +1306,30 @@
                 }
             };
             renderChips();
-            wrapper.append(label, h('div', { class: 'field-control' }, chips), h('div', { class: 'field-hint' }, 'Можно выбрать несколько ролей.'), error);
+            wrapper.append(label, h('div', { class: 'field-control' }, chips));
+            wrapper.append(h('div', { class: 'field-hint' }, 'Можно выбрать несколько ролей. От ролей зависит, какие поля показываются.'));
+            wrapper.append(h('div', { class: 'role-gate-summary', dataset: { roleSummary: '1' } }));
+            wrapper.append(error);
             return wrapper;
         }
 
         if (field.kind === 'boolean' || field.kind === 'onoff') {
             const options = field.options || [];
-            const seg = h('div', { class: 'seg' });
+            const seg = h('div', { class: `seg${field.kind === 'boolean' ? ' seg-yesno' : ''}`, role: 'group', 'aria-label': field.label });
+            const setPressed = () => {
+                const selected = stripTicks(server.fields[field.key]);
+                for (const button of seg.querySelectorAll('button[data-value]')) {
+                    const pressed = selected === button.dataset.value;
+                    button.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+                    // «да» у mod_php подсвечивается зелёным: в тёмной теме акцентная
+                    // подложка не читалась, и выбранный ответ было не отличить.
+                    button.classList.toggle('seg-yes', field.kind === 'boolean' && pressed && button.dataset.value === 'да');
+                    button.classList.toggle('seg-no', field.kind === 'boolean' && pressed && button.dataset.value === 'нет');
+                }
+            };
             const setValue = (next) => {
                 server.fields[field.key] = next;
-                for (const button of seg.querySelectorAll('button[data-value]')) {
-                    button.setAttribute('aria-pressed', button.dataset.value === next ? 'true' : 'false');
-                }
+                setPressed();
             };
             for (const option of options) {
                 seg.append(
@@ -1193,26 +1345,396 @@
                     )
                 );
             }
-            wrapper.append(label, h('div', { class: 'field-control' }, seg), h('div', { class: 'field-hint' }, field.hint || ''), error);
+            setPressed();
+            wrapper.append(label, h('div', { class: 'field-control' }, seg));
+            if (hintNode) wrapper.append(hintNode);
+            wrapper.append(error);
             return wrapper;
         }
 
-        const placeholder = unknown ? todoFor(field) : '';
+        if (field.kind === 'radio') {
+            const options = field.options || [];
+            const current = stripTicks(server.fields[field.key]);
+            const known = options.includes(current);
+            const custom = h('input', {
+                class: 'input',
+                id: `f-${field.key}-other`,
+                name: `${field.key}-other`,
+                type: 'text',
+                spellcheck: 'false',
+                autocomplete: 'off',
+                placeholder: 'Например, Astra Linux 1.7',
+                value: !known && !isTodo(current) ? current : ''
+            });
+            const customWrap = h('div', { class: 'radio-other' }, custom);
+            const grid = h('div', { class: 'radio-grid', role: 'radiogroup', 'aria-label': field.label });
+            let otherMode = !known && current !== '' && !isTodo(current);
+            const sync = () => {
+                const selected = stripTicks(server.fields[field.key]);
+                customWrap.hidden = !otherMode;
+                for (const input of grid.querySelectorAll('input[type="radio"]')) {
+                    const optionValue = input.dataset.value;
+                    input.checked = otherMode ? optionValue === 'Другая' : selected === optionValue;
+                }
+            };
+            for (const option of [...options, 'Другая']) {
+                const input = h('input', {
+                    type: 'radio',
+                    name: `f-${field.key}`,
+                    id:
+                        option === 'Другая'
+                            ? `f-${field.key}-other-radio`
+                            : options.indexOf(option) === 0
+                              ? `f-${field.key}`
+                              : `f-${field.key}-${options.indexOf(option) + 1}`,
+                    'data-value': option,
+                    checked: option === 'Другая' ? otherMode : current === option
+                });
+                input.addEventListener('change', () => {
+                    if (option === 'Другая') {
+                        otherMode = true;
+                        server.fields[field.key] = custom.value.trim();
+                        custom.focus();
+                    } else {
+                        otherMode = false;
+                        server.fields[field.key] = option;
+                    }
+                    sync();
+                });
+                grid.append(
+                    h(
+                        'label',
+                        { class: `radio-card${option === 'Другая' ? ' radio-card-other' : ''}`, for: input.id },
+                        input,
+                        h('span', { class: 'radio-label' }, option)
+                    )
+                );
+            }
+            custom.addEventListener('input', () => {
+                otherMode = true;
+                server.fields[field.key] = custom.value;
+                sync();
+            });
+            sync();
+            wrapper.append(label, h('div', { class: 'field-control' }, grid, customWrap));
+            if (hintNode) wrapper.append(hintNode);
+            wrapper.append(error);
+            return wrapper;
+        }
+
+        if (field.kind === 'logs-default') {
+            // Радиопереключатель «По умолчанию / Другое». Стандартный путь BitrixVM
+            // сразу стоит в инпуте и уходит в YAML; «Другое» открывает ручной ввод.
+            const defaultPath = (field.options && field.options[0]) || field.default || field.example || '';
+            const current = stripTicks(server.fields[field.key]);
+            const custom = current !== '' && current !== defaultPath ? current : '';
+            let otherMode = custom !== '';
+            if (!otherMode) server.fields[field.key] = defaultPath;
+
+            const defaultInput = h('input', {
+                type: 'radio',
+                name: `f-${field.key}`,
+                id: `f-${field.key}`,
+                'data-value': 'default',
+                checked: !otherMode
+            });
+            const otherInput = h('input', {
+                type: 'radio',
+                name: `f-${field.key}`,
+                id: `f-${field.key}-other-radio`,
+                'data-value': 'other',
+                checked: otherMode
+            });
+            const input = h('input', {
+                class: 'input',
+                id: `f-${field.key}-path`,
+                name: field.key,
+                type: 'text',
+                spellcheck: 'false',
+                autocomplete: 'off',
+                placeholder: defaultPath,
+                value: otherMode ? custom : defaultPath
+            });
+            const sync = () => {
+                defaultInput.checked = !otherMode;
+                otherInput.checked = otherMode;
+                grid.classList.toggle('is-other', otherMode);
+            };
+            const grid = h(
+                'div',
+                { class: 'radio-grid radio-grid-two log-choice', role: 'radiogroup', 'aria-label': field.label },
+                h('label', { class: 'radio-card', for: defaultInput.id }, defaultInput, h('span', { class: 'radio-label' }, 'По умолчанию')),
+                h('label', { class: 'radio-card', for: otherInput.id }, otherInput, h('span', { class: 'radio-label' }, 'Другое'))
+            );
+            defaultInput.addEventListener('change', () => {
+                otherMode = false;
+                input.value = defaultPath;
+                server.fields[field.key] = defaultPath;
+                sync();
+            });
+            otherInput.addEventListener('change', () => {
+                otherMode = true;
+                if (input.value === defaultPath) input.value = '';
+                server.fields[field.key] = input.value;
+                sync();
+                input.focus();
+            });
+            input.addEventListener('input', () => {
+                // Ручной ввод сам переключает на «Другое», а возврат к стандартному пути — обратно
+                const isDefault = input.value === defaultPath;
+                if (isDefault !== !otherMode) {
+                    otherMode = !isDefault;
+                    sync();
+                }
+                server.fields[field.key] = input.value;
+            });
+            wrapper.append(
+                label,
+                h('div', { class: 'field-control' }, grid, input),
+                h(
+                    'div',
+                    { class: 'field-hint' },
+                    'Стандартный путь: ',
+                    h('code', null, defaultPath),
+                    '. Выберите «Другое», чтобы ввести свой.'
+                )
+            );
+            wrapper.append(error);
+            return wrapper;
+        }
+
+        if (field.kind === 'version') {
+            const options = field.options || [];
+            const current = stripTicks(server.fields[field.key]);
+            const matched = options.find((option) => current === option || current.startsWith(`${option}.`));
+            let selected = matched || '';
+            const seg = h('div', { class: 'seg', role: 'group', 'aria-label': field.label });
+            const note = h('div', { class: 'field-quiet' }, current && !options.includes(current) ? `В реестре: ${current}` : '');
+            const setValue = (next) => {
+                selected = next;
+                server.fields[field.key] = next;
+                for (const button of seg.querySelectorAll('button[data-value]')) {
+                    button.setAttribute('aria-pressed', button.dataset.value === next ? 'true' : 'false');
+                }
+                note.textContent = '';
+            };
+            for (const option of options) {
+                seg.append(
+                    h(
+                        'button',
+                        {
+                            type: 'button',
+                            'data-value': option,
+                            'aria-pressed': matched === option ? 'true' : 'false',
+                            onclick: () => {
+                                if (selected === option) return;
+                                setValue(option);
+                            }
+                        },
+                        option
+                    )
+                );
+            }
+            wrapper.append(label, h('div', { class: 'field-control' }, seg));
+            if (hintNode) wrapper.append(hintNode);
+            if (current && !options.includes(current)) wrapper.append(note);
+            wrapper.append(error);
+            return wrapper;
+        }
+
+        if (field.kind === 'logs') {
+            const rows = normalizeLogs(server.fields[field.key]);
+            const list = h('div', { class: 'logs-list', role: 'group', 'aria-label': field.label });
+            const sync = () => {
+                server.fields[field.key] = rows.map((item) => ({ label: item.label, path: item.path }));
+            };
+            const renderRows = () => {
+                clear(list);
+                if (rows.length === 0) {
+                    list.append(h('div', { class: 'logs-empty' }, 'Дополнительных логов нет'));
+                }
+                rows.forEach((item, index) => {
+                    const nameInput = h('input', {
+                        class: 'input',
+                        type: 'text',
+                        spellcheck: 'false',
+                        autocomplete: 'off',
+                        placeholder: 'php-fpm',
+                        value: item.label,
+                        'aria-label': `Название дополнительного лога ${index + 1}`
+                    });
+                    const pathInput = h('input', {
+                        class: 'input',
+                        type: 'text',
+                        spellcheck: 'false',
+                        autocomplete: 'off',
+                        placeholder: '/var/log/php-fpm/error.log',
+                        value: item.path,
+                        'aria-label': `Путь дополнительного лога ${index + 1}`
+                    });
+                    nameInput.addEventListener('input', () => {
+                        item.label = nameInput.value;
+                        sync();
+                    });
+                    pathInput.addEventListener('input', () => {
+                        item.path = pathInput.value;
+                        sync();
+                    });
+                    list.append(
+                        h(
+                            'div',
+                            { class: 'log-row' },
+                            nameInput,
+                            pathInput,
+                            h(
+                                'button',
+                                {
+                                    class: 'icon-btn log-remove',
+                                    type: 'button',
+                                    'aria-label': 'Удалить лог',
+                                    onclick: () => {
+                                        rows.splice(index, 1);
+                                        sync();
+                                        renderRows();
+                                    }
+                                },
+                                icon('trash')
+                            )
+                        )
+                    );
+                });
+            };
+            renderRows();
+            const add = h(
+                'button',
+                {
+                    class: 'btn btn-secondary btn-sm',
+                    type: 'button',
+                    onclick: () => {
+                        rows.push({ label: '', path: '' });
+                        sync();
+                        renderRows();
+                        const inputs = list.querySelectorAll('.log-row input');
+                        if (inputs.length) inputs[inputs.length - 2].focus();
+                    }
+                },
+                icon('plus'),
+                h('span', null, 'Добавить лог')
+            );
+            wrapper.append(label, h('div', { class: 'field-control' }, list, add));
+            if (hintNode) wrapper.append(hintNode);
+            wrapper.append(error);
+            return wrapper;
+        }
+
+        const placeholder = field.example || todoFor(field);
         const valueProp = unknown ? '' : value;
         const control =
             field.kind === 'textarea'
                 ? h('textarea', { class: 'textarea', id: `f-${field.key}`, name: field.key, spellcheck: 'false', placeholder, value: valueProp })
-                : h('input', { class: 'input', id: `f-${field.key}`, name: field.key, type: 'text', spellcheck: 'false', autocomplete: 'off', placeholder, value: valueProp });
+                : h('input', {
+                      class: 'input',
+                      id: `f-${field.key}`,
+                      name: field.key,
+                      type: 'text',
+                      spellcheck: 'false',
+                      autocomplete: 'off',
+                      inputmode: field.key === 'sshPort' ? 'numeric' : undefined,
+                      placeholder,
+                      value: valueProp
+                  });
         control.addEventListener('input', () => {
             server.fields[field.key] = control.value;
         });
-        wrapper.append(
-            label,
-            h('div', { class: 'field-control' }, control),
-            field.hint ? h('div', { class: 'field-hint' }, field.hint) : null,
-            error
-        );
+        const controlWrap = h('div', { class: 'field-control' });
+        if (field.checkHost) {
+            const checkButton = h('button', { class: 'btn btn-secondary btn-sm field-check-btn', type: 'button' }, 'Проверить');
+            const status = h('div', { class: 'field-check-status', 'aria-live': 'polite' });
+            controlWrap.append(h('div', { class: 'input-row' }, control, checkButton), status);
+            attachHostCheck(field, server, wrapper, control, checkButton, status);
+        } else {
+            controlWrap.append(control);
+        }
+        wrapper.append(label, controlWrap);
+        if (hintNode) wrapper.append(hintNode);
+        wrapper.append(error);
         return wrapper;
+    }
+
+    function attachHostCheck(field, server, wrapper, input, button, status) {
+        let request = 0;
+        // Проверка — наблюдение, а не валидация: недоступный хост не блокирует
+        // сохранение, поэтому неудача оформляется нейтрально, а не красной рамкой.
+        const setStatus = (kind, text) => {
+            wrapper.classList.remove('is-ok', 'is-bad', 'is-info', 'is-checking');
+            if (kind) wrapper.classList.add(`is-${kind}`);
+            status.className = `field-check-status${kind ? ` is-${kind}` : ''}`;
+            clear(status);
+            if (text) status.append(h('span', null, text));
+            button.disabled = kind === 'checking';
+        };
+        const setNote = (kind, text, note) => {
+            setStatus(kind, text);
+            if (note) status.append(h('span', { class: 'field-check-note' }, ` — ${note}`));
+        };
+        const run = async () => {
+            const host = stripTicks(server.fields[field.key]);
+            if (host === '' || isTodo(host)) {
+                setStatus('', 'Введите FQDN, чтобы проверить DNS и ping');
+                return;
+            }
+            if (!state.adapter || typeof state.adapter.checkHost !== 'function') {
+                setStatus('', 'Проверка доступна только в настольной версии');
+                return;
+            }
+            const id = ++request;
+            setStatus('checking', 'Проверяю DNS и ping…');
+            let result;
+            try {
+                result = await Promise.race([
+                    state.adapter.checkHost(host).catch((error) => ({ ok: false, message: String(error) })),
+                    new Promise((resolve) =>
+                        setTimeout(
+                            () => resolve({ ok: false, code: 'TIMEOUT', message: 'Проверка не ответила за 5 секунд' }),
+                            5000
+                        )
+                    )
+                ]);
+            } catch (error) {
+                result = { ok: false, message: String(error) };
+            }
+            if (id !== request) return;
+            if (!result || result.code === 'UNAVAILABLE') {
+                setStatus('', 'Проверка доступна только в настольной версии');
+                return;
+            }
+            if (!result.ok) {
+                setNote('info', result.message || 'Проверка не удалась', 'это не мешает сохранению.');
+                return;
+            }
+            const addresses = Array.isArray(result.addresses) ? result.addresses.join(', ') : '';
+            if (!result.resolved) {
+                setNote('info', result.error || 'Не удалось разрешить имя', 'это не мешает сохранению.');
+                return;
+            }
+            if (!result.ping) {
+                setNote(
+                    'info',
+                    `${addresses ? `${addresses} · ` : ''}${result.error || 'хост не ответил на ping'}`,
+                    'ICMP часто закрыт сетью — сохранению не мешает.'
+                );
+                return;
+            }
+            setStatus('ok', `${addresses}${result.rttMs != null ? ` · ping ${result.rttMs} мс` : ' · ping прошёл'}`);
+        };
+        input.addEventListener('input', () => {
+            request += 1;
+            setStatus('', '');
+        });
+        input.addEventListener('blur', () => {
+            run();
+        });
+        button.addEventListener('click', run);
     }
 
     async function saveServerForm() {
@@ -1987,6 +2509,13 @@
             }
         });
         $('file-input').addEventListener('change', handleFileInput);
+        const drawer = $('server-drawer');
+        if (drawer) {
+            drawer.addEventListener('click', (event) => {
+                if (event.target === drawer) closeServerDrawer();
+            });
+            drawer.addEventListener('keydown', (event) => trapFocusIn(drawer, event));
+        }
         document.addEventListener('keydown', (event) => {
             const mod = event.ctrlKey || event.metaKey;
             if (mod && event.key.toLowerCase() === 'k') {
@@ -2004,9 +2533,13 @@
                     closeModal();
                     return;
                 }
+                if (drawerIsOpen()) {
+                    closeServerDrawer();
+                    return;
+                }
                 if (state.editing) {
                     state.editing = null;
-                    routeHash('#/servers');
+                    syncServerDrawer();
                 }
                 return;
             }

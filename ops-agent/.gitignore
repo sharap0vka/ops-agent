@@ -9,3 +9,6 @@ reports/*
 *.my.cnf
 .env
 *.tmp
+
+# Реестр с реальными серверами остаётся локальным; в git — только шаблон
+servers/inventory.yaml

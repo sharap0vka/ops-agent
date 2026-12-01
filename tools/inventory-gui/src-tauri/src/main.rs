@@ -3,6 +3,7 @@
 mod catalog;
 mod commands;
 mod config;
+mod hostcheck;
 mod save;
 
 use tauri::{WebviewUrl, WebviewWindowBuilder};
@@ -69,6 +70,7 @@ fn main() {
             commands::list_catalog_backups,
             commands::read_catalog_backup,
             commands::read_legacy_inventory,
+            commands::check_host,
             commands::get_diagnostics,
         ])
         .run(tauri::generate_context!());

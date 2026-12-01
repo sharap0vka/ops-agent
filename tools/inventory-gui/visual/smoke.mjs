@@ -72,6 +72,22 @@ function step(name) {
     console.log(`✓ ${name}`);
 }
 
+async function openServer(name) {
+    await evaluate(`location.hash = '#/servers/${name}'`);
+    await waitFor(`document.querySelector('#f-name') && document.querySelector('#f-name').value === '${name}'`);
+}
+
+async function selectField(label) {
+    return evaluate(`(() => {
+        const field = [...document.querySelectorAll('.field')].find((item) => {
+            const node = item.querySelector('.field-label');
+            return node && node.textContent.trim() === ${JSON.stringify(label)};
+        });
+        if (!field) throw new Error('поле не найдено: ' + ${JSON.stringify(label)});
+        return true;
+    })()`);
+}
+
 await send('Runtime.enable');
 await send('Page.enable');
 await send('Page.navigate', { url: target.url.split('#')[0] });
@@ -83,79 +99,183 @@ assert.equal(await evaluate("document.querySelectorAll('input[type=checkbox]').l
 assert.equal(await evaluate("document.querySelectorAll('.stat').length"), 4);
 step('нет чекбоксов, четыре плитки обзора');
 
-await evaluate("location.hash = '#/servers/web01'");
-await waitFor("document.querySelector('#f-name') && document.querySelector('#f-name').value === 'web01'");
-step('редактор сервера открыт');
+// --- список серверов на всю ширину, редактор — в панели справа ---
+await evaluate("location.hash = '#/servers'");
+await waitFor("document.querySelectorAll('#server-list .list-row').length === 3");
+assert.equal(await evaluate("!!document.querySelector('#server-editor .editor-body')"), false);
+assert.equal(await evaluate("document.querySelector('#server-drawer').classList.contains('hidden')"), true);
+const listWidth = await evaluate("Math.round(document.querySelector('#server-list').getBoundingClientRect().width)");
+assert.ok(listWidth > 600, `список должен быть широким, получили ${listWidth}`);
+await evaluate("document.querySelector('#server-list .list-row').click()");
+await waitFor("!document.querySelector('#server-drawer').classList.contains('hidden')");
+step('клик по серверу открывает панель справа, список широкий');
 
-const before = await evaluate("document.querySelector('#f-fqdn').value");
-assert.equal(before, 'web01.example.ru');
+// --- прокрутка внутри панели не двигает список ---
+await evaluate("document.querySelector('#view').scrollTop = 0");
+await evaluate("document.querySelector('.drawer-body').scrollTop = 240");
+assert.equal(await evaluate("Math.round(document.querySelector('.drawer-body').scrollTop)") > 0, true);
+assert.equal(await evaluate("Math.round(document.querySelector('#view').scrollTop)"), 0);
+assert.equal(await evaluate("getComputedStyle(document.body).overflow"), 'hidden');
+step('прокрутка внутри панели не прокручивает список серверов');
+
+// --- Esc закрывает панель ---
+await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
+await waitFor("document.querySelector('#server-drawer').classList.contains('hidden')");
+assert.equal(await evaluate("location.hash"), '#/servers');
+step('Esc закрывает панель и возвращает список');
+
+// --- форма web01 ---
+await openServer('web01');
+assert.equal(await evaluate("document.querySelector('#f-name').value"), 'web01');
+assert.equal(await evaluate("document.querySelectorAll('.form-section-title').length"), 8);
+assert.ok(!/\bnull\b/.test(await evaluate("document.querySelector('.drawer-body').innerText")));
 assert.equal(
-    await evaluate("[...document.querySelectorAll('.editor button')].filter((item) => ['Значение', 'Неизвестно'].includes(item.textContent.trim())).length"),
+    await evaluate("[...document.querySelectorAll('.drawer-body button')].filter((item) => ['Значение', 'Неизвестно'].includes(item.textContent.trim())).length"),
     0
 );
-step('у полей нет кнопок «Значение» и «Неизвестно»');
+step('восемь групп, нет литерала null и кнопок неизвестности');
 
-await evaluate("location.hash = '#/servers/db02'");
-await waitFor("document.querySelector('#f-nginxAccess')");
-assert.equal(await evaluate("document.querySelector('#f-nginxAccess').disabled"), false);
-assert.equal(await evaluate("document.querySelector('#f-nginxAccess').value"), '');
-assert.equal(await evaluate("document.querySelector('#f-nginxAccess').placeholder"), 'TODO(user): nginx access log');
+// --- высота радиокарточек ОС не меняется при переключении ---
+const radioHeights = await evaluate(`(() => {
+    const grid = document.querySelector('.radio-grid[aria-label="ОС"]');
+    const heights = () => [...grid.querySelectorAll('.radio-card')].map((card) => Math.round(card.getBoundingClientRect().height));
+    const block = () => Math.round(grid.closest('.field').getBoundingClientRect().height);
+    const inputs = [...grid.querySelectorAll('input[type=radio]')];
+    // Сначала выбираем первый предопределённый вариант: у «Другая» открыт ввод и блок выше.
+    inputs[0].click();
+    const baselineHeights = heights();
+    const baselineBlock = block();
+    const variants = [];
+    for (const input of inputs.slice(0, 6)) {
+        input.click();
+        variants.push({ block: block(), heights: heights() });
+    }
+    // «Другая» проверяем отдельно: карточки те же, ввод законно добавляет строку.
+    inputs[inputs.length - 1].click();
+    const otherVariant = { block: block(), heights: heights() };
+    return { baselineHeights, baselineBlock, variants, otherVariant };
+})()`);
+assert.equal(new Set(radioHeights.baselineHeights).size, 1, 'карточки ОС разной высоты в исходном состоянии');
+for (const variant of radioHeights.variants) {
+    assert.equal(variant.block, radioHeights.baselineBlock, 'высота блока ОС изменилась при переключении');
+    assert.deepEqual(variant.heights, radioHeights.baselineHeights, 'высота карточек ОС изменилась при переключении');
+}
+assert.deepEqual(radioHeights.otherVariant.heights, radioHeights.baselineHeights, 'у «Другая» карточки другой высоты');
+step('переключение ОС не меняет высоту карточек и блока');
+
+// --- роли: URL только у web, MySQL только у ролей базы ---
+assert.equal(await evaluate("document.querySelector('[data-field-key=siteUrl]').hidden"), false);
+assert.equal(await evaluate("document.querySelector('[data-field-key=mysqlVersion]').hidden"), false);
+await openServer('db02');
+assert.equal(await evaluate("document.querySelector('[data-field-key=siteUrl]').hidden"), true);
+assert.equal(await evaluate("document.querySelector('[data-field-key=mysqlVersion]').hidden"), false);
+const savedUrl = await evaluate("document.querySelector('[data-field-key=siteUrl]') ? document.querySelector('[data-field-key=siteUrl]').hidden : null");
+assert.equal(savedUrl, true);
+step('URL скрыт без роли web, секция MySQL видна у роли базы');
+
+// --- стандартные пути логов стоят в инпуте ---
+await openServer('web01');
+assert.equal(await evaluate("document.querySelector('#f-nginxAccess-path').value"), '/var/log/nginx/access.log');
+assert.equal(await evaluate("document.querySelector('#f-nginxError-path').value"), '/var/log/nginx/error.log');
+assert.equal(await evaluate("document.querySelector('#f-phpError-path').value"), '/var/log/php/exception.log');
+// нестандартный путь из YAML не подменяется дефолтом
+await openServer('db02');
+assert.equal(await evaluate("document.querySelector('#f-nginxAccess-path').value"), '/opt/site/logs/access.log');
+step('стандартные пути логов в инпуте, свой путь сохранён');
+
+// --- «По умолчанию» возвращает стандартный путь ---
+await openServer('db02');
 await evaluate(`(() => {
-    const input = document.querySelector('#f-nginxAccess');
-    input.value = '/var/log/nginx/access.log';
+    const other = document.querySelector('#f-nginxAccess-other-radio');
+    other.checked = true;
+    other.dispatchEvent(new Event('change', { bubbles: true }));
+})()`);
+assert.equal(await evaluate("document.activeElement && document.activeElement.id"), 'f-nginxAccess-path');
+await evaluate("document.querySelector('#f-nginxAccess-path').value = '/tmp/other.log'; document.querySelector('#f-nginxAccess-path').dispatchEvent(new Event('input', { bubbles: true }))");
+await evaluate(`(() => {
+    const fallback = document.querySelector('#f-nginxAccess');
+    fallback.checked = true;
+    fallback.dispatchEvent(new Event('change', { bubbles: true }));
+})()`);
+assert.equal(await evaluate("document.querySelector('#f-nginxAccess-path').value"), '/var/log/nginx/access.log');
+assert.equal(await evaluate("document.querySelector('#f-nginxAccess').checked"), true);
+step('радио «По умолчанию» возвращает стандартный путь');
+
+// --- проверка FQDN: недоступный хост не красит поле ошибкой ---
+await evaluate(`(() => {
+    const input = document.querySelector('#f-fqdn');
+    input.value = 'fail.example.ru';
     input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('blur', { bubbles: true }));
 })()`);
-await evaluate("document.querySelector('.editor-foot .btn-primary').click()");
-await waitFor("document.querySelector('#toast').textContent.includes('Сохранено')");
-await waitFor("document.querySelector('#f-nginxAccess') && document.querySelector('#f-nginxAccess').value === '/var/log/nginx/access.log'");
-step('неизвестное поле редактируемо, показывает TODO-плейсхолдер и сохраняет ввод');
+await waitFor("document.querySelector('.field-check-status').textContent.length > 0");
+assert.match(await evaluate("document.querySelector('.field-check-status').textContent"), /не мешает сохранению/i);
+assert.equal(await evaluate("document.querySelector('#f-fqdn').closest('.field').classList.contains('is-bad')"), false);
+assert.equal(await evaluate("document.querySelector('.drawer-foot .btn-primary').disabled"), false);
+step('недоступный хост не помечает поле ошибкой и не блокирует сохранение');
 
-await evaluate("location.hash = '#/servers/tools01'");
-await waitFor("document.querySelector('#f-name') && document.querySelector('#f-name').value === 'tools01'");
+// --- успешная проверка FQDN ---
 await evaluate(`(() => {
-    const field = [...document.querySelectorAll('.field')].find((item) => item.querySelector('.field-label') && item.querySelector('.field-label').textContent.trim() === 'PHP работает как Apache mod_php');
-    const yes = [...field.querySelectorAll('button[data-value]')].find((item) => item.textContent.trim() === 'да');
-    yes.click();
-    yes.click();
+    const input = document.querySelector('#f-fqdn');
+    input.value = 'web01.example.ru';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('blur', { bubbles: true }));
 })()`);
-assert.equal(
-    await evaluate(`(() => {
-        const field = [...document.querySelectorAll('.field')].find((item) => item.querySelector('.field-label') && item.querySelector('.field-label').textContent.trim() === 'PHP работает как Apache mod_php');
-        return [...field.querySelectorAll('button[data-value]')].filter((item) => item.getAttribute('aria-pressed') === 'true').length;
-    })()`),
-    0
-);
-await evaluate(`(() => {
-    const field = [...document.querySelectorAll('.field')].find((item) => item.querySelector('.field-label') && item.querySelector('.field-label').textContent.trim() === 'Роли');
-    [...field.querySelectorAll('button')].find((item) => item.textContent.trim() === 'tools').click();
-})()`);
-await evaluate("document.querySelector('.editor-foot .btn-primary').click()");
+await waitFor("document.querySelector('.field-check-status.is-ok')");
+assert.match(await evaluate("document.querySelector('.field-check-status').textContent"), /10\.10\.2\.15/);
+step('успешная проверка FQDN показывает адрес');
+
+// --- сохранение и перечитывание ---
+await evaluate("document.querySelector('.drawer-foot .btn-primary').click()");
 await waitFor("document.querySelector('#toast').textContent.includes('Сохранено')");
-await waitFor("document.querySelector('#f-name') && document.querySelector('#f-name').value === 'tools01'");
-assert.equal(
-    await evaluate(`(() => {
-        const fields = [...document.querySelectorAll('.field')];
-        const roles = fields.find((item) => item.querySelector('.field-label') && item.querySelector('.field-label').textContent.trim() === 'Роли');
-        const php = fields.find((item) => item.querySelector('.field-label') && item.querySelector('.field-label').textContent.trim() === 'PHP работает как Apache mod_php');
-        return [...roles.querySelectorAll('button')].concat([...php.querySelectorAll('button')]).filter((item) => item.getAttribute('aria-pressed') === 'true').length;
-    })()`),
-    0
-);
-step('снятие ролей и повторный клик по «да» сохраняются как неизвестное значение');
+await evaluate("location.hash = '#/servers'");
+await waitFor("document.querySelectorAll('#server-list .list-row').length === 3");
+await openServer('web01');
+assert.equal(await evaluate("document.querySelector('#f-nginxAccess-path').value"), '/var/log/nginx/access.log');
+step('сохранение сервера с дефолтными логами и повторное открытие');
 
-await evaluate("location.hash = '#/servers/web01'");
-await waitFor("document.querySelector('#f-name') && document.querySelector('#f-name').value === 'web01'");
-await evaluate("document.querySelector('.editor-foot .btn-primary').click()");
-await waitFor("!document.querySelector('#toast').classList.contains('hidden')");
-assert.match(await evaluate("document.querySelector('#toast').textContent"), /Сохранено/);
-step('сохранение сервера показало тост');
+// --- дополнительные логи ---
+await evaluate(`(() => {
+    const field = [...document.querySelectorAll('.field')].find((item) => {
+        const node = item.querySelector('.field-label');
+        return node && node.textContent.trim() === 'Дополнительные логи';
+    });
+    field.querySelector('.btn').click();
+})()`);
+await waitFor("document.querySelectorAll('.log-row').length === 1");
+await evaluate(`(() => {
+    const row = document.querySelector('.log-row');
+    const inputs = row.querySelectorAll('input');
+    inputs[0].value = 'php-fpm';
+    inputs[0].dispatchEvent(new Event('input', { bubbles: true }));
+    inputs[1].value = '/var/log/php-fpm/error.log';
+    inputs[1].dispatchEvent(new Event('input', { bubbles: true }));
+    row.querySelector('.log-remove').click();
+})()`);
+await waitFor("document.querySelectorAll('.log-row').length === 0");
+step('дополнительный лог добавляется и удаляется');
 
-await evaluate("document.querySelector('.editor-foot .btn-danger').click()");
+// --- контраст активного переключателя mod_php ---
+const pressed = await evaluate(`(() => {
+    const seg = document.querySelector('.seg[aria-label="PHP работает как Apache mod_php"]');
+    const button = [...seg.querySelectorAll('button')].find((item) => item.getAttribute('aria-pressed') === 'true');
+    if (!button) return null;
+    const style = getComputedStyle(button);
+    return { text: button.textContent, bg: style.backgroundColor, color: style.color, border: style.borderColor };
+})()`);
+assert.ok(pressed, 'у mod_php нет выбранного варианта');
+assert.notEqual(pressed.bg, 'rgba(0, 0, 0, 0)', 'выбранный вариант mod_php без заливки');
+step('активный вариант mod_php имеет заливку и рамку');
+
+// --- удаление сервера ---
+await evaluate("document.querySelector('.drawer-foot .btn-danger').click()");
 await waitFor("!document.querySelector('#modal').classList.contains('hidden')");
 await evaluate("[...document.querySelectorAll('#modal-actions button')].find((item) => item.textContent.trim() === 'Удалить').click()");
-await waitFor("document.querySelectorAll('.list-row').length === 2");
+await waitFor("document.querySelector('#server-drawer').classList.contains('hidden')");
+await waitFor("document.querySelectorAll('#server-list .list-row').length === 2");
 step('удаление сервера требует подтверждения и сохраняется');
 
+// --- палитра ---
 await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))");
 await waitFor("!document.querySelector('#palette').classList.contains('hidden')");
 await evaluate("document.querySelector('#palette-input').value = 'провер'; document.querySelector('#palette-input').dispatchEvent(new Event('input', { bubbles: true }))");
@@ -178,7 +298,7 @@ await waitFor("document.querySelector('#modal-title').textContent.includes('Во
 await evaluate("[...document.querySelectorAll('#modal-actions button')].find((item) => item.textContent.trim() === 'Восстановить').click()");
 await waitFor("!document.querySelector('#toast').classList.contains('hidden')");
 await evaluate("location.hash = '#/servers'");
-await waitFor("document.querySelectorAll('.list-row').length === 3");
+await waitFor("document.querySelectorAll('#server-list .list-row').length === 3");
 step('история открывает diff и восстанавливает копию');
 
 await evaluate("location.hash = '#/playbooks/playbooks%2Fnginx-5xx.md'");

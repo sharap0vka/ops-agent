@@ -1,5 +1,7 @@
 # AGENTS.md — разработка каталога ops-agent
 
+> **OpenSpec — обязательный инструмент.** Любую работу в этом репозитории (код, `ops-agent/`, `tools/`, спеки, инструкции) веди через OpenSpec: сначала загрузи скилл `openspec`, затем — скилл текущего шага (`openspec-propose`, `openspec-apply-change`, `openspec-verify-change`, `openspec-archive-change`; `openspec-explore` — пока дизайн обсуждается). Не начинай правки «напрямую»: сначала должен существовать change в `openspec/changes/`, и только потом правь файлы. Исключение — правка этой инструкции по прямой просьбе пользователя и чисто исследовательские шаги (чтение, поиск, анализ). CLI доступен как `openspec` (в PowerShell при запрете `.ps1` — `openspec.cmd`); состояние — `openspec list`, проверка — `openspec validate --all --strict`.
+
 ## 1. Что это за репозиторий
 
 Это **dev-репозиторий** для каталога `ops-agent`, а не сам каталог.
@@ -31,8 +33,8 @@
 
 ## 4. Обязательный процесс
 
-1. Изменение продукта оформляется как OpenSpec change: `proposal` → `specs` → `design` (если нужны технические решения) → `tasks` → apply → `validate --strict` → archive.
-2. Новая функциональность с открытым дизайном: сначала обсуждение и дизайн-док, только потом код.
+1. Изменение продукта оформляется как OpenSpec change: `proposal` → `specs` → `design` (если нужны технические решения) → `tasks` → apply → `validate --strict` → archive. Веди шаги через скиллы OpenSpec, а не вручную: `openspec-propose` (или `openspec-update-change`, если change уже есть) → `openspec-apply-change` → `openspec-verify-change` → `openspec-archive-change`. Если пользователь просит «просто поправить код» без change — предложи сначала оформить change (мелкую правку допустимо включить в существующий активный change).
+2. Новая функциональность с открытым дизайном: сначала обсуждение и дизайн-док (`openspec-explore` / `design.md`), только потом код.
 3. Перед коммитом прогоняй проверки: `bash -n` для `.sh` через Git Bash, `node --test --test-isolation=none` в `tools/inventory-gui` (в средах без дочерних процессов), `cargo test --manifest-path tools/inventory-gui/src-tauri/Cargo.toml`, `openspec validate --all --strict`, поиск секретов.
 4. Коммит — на завершённое и проверенное изменение; сообщение объясняет «что и почему».
 5. Не меняй формат переносимого каталога (`ops-agent/`) без change и без обновления спек.

@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { allowedRel, fileTitle } = require('../web/browser');
+const { allowedRel, fileTitle, createBrowserAdapter } = require('../web/browser');
 
 test('браузерный allowlist совпадает с нативным', () => {
     assert.equal(allowedRel('servers/inventory.yaml', true), true);
@@ -20,6 +20,12 @@ test('браузерный allowlist совпадает с нативным', ()
     assert.equal(allowedRel('../secret.md', false), false);
     assert.equal(allowedRel('playbooks/../secret.md', true), false);
     assert.equal(allowedRel('playbooks/.hidden.md', true), false);
+});
+
+test('проверка хоста в браузере недоступна и не ходит в сеть', async () => {
+    const result = await createBrowserAdapter().checkHost('example.ru');
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'UNAVAILABLE');
 });
 
 test('fileTitle берёт первый заголовок', () => {

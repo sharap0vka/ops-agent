@@ -9,4 +9,8 @@ reports/*
 *.my.cnf
 .env
 *.tmp
+# Реестр с реальными серверами: в git — только шаблон servers/inventory.example.yaml
+ops-agent/servers/inventory.yaml
+# Резервные копии, которые консоль создаёт при сохранении реестра и документов
+*.bak-[0-9]*
 Thumbs.db

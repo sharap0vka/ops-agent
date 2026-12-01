@@ -66,18 +66,51 @@ test('пустой массив ролей — ошибка', () => {
 test('перечисляемые поля проверяются только при реальном значении', () => {
     assert.ok(validateServer(serverWith({ modPhp: 'может быть' }), [], 'web01').some((error) => error.field === 'modPhp'));
     assert.deepEqual(validateServer(serverWith({ modPhp: 'да' }), [], 'web01'), []);
+    const dbServer = (overrides) => Object.assign(serverWith(overrides), { roles: ['db'] });
     assert.ok(
-        validateServer(serverWith({ performanceSchema: 'включена' }), [], 'web01').some(
+        validateServer(dbServer({ performanceSchema: 'включена' }), [], 'web01').some(
             (error) => error.field === 'performanceSchema'
         )
     );
-    assert.deepEqual(validateServer(serverWith({ performanceSchema: 'ON' }), [], 'web01'), []);
-    assert.ok(validateServer(serverWith({ mysqlVersion: '8.4' }), [], 'web01').some((error) => error.field === 'mysqlVersion'));
-    assert.deepEqual(validateServer(serverWith({ mysqlVersion: '8.0.36' }), [], 'web01'), []);
+    assert.deepEqual(validateServer(dbServer({ performanceSchema: 'ON' }), [], 'web01'), []);
+    assert.deepEqual(validateServer(dbServer({ mysqlVersion: '8.4' }), [], 'web01'), []);
+    assert.deepEqual(validateServer(dbServer({ mysqlVersion: '8.0.36' }), [], 'web01'), []);
+    assert.ok(validateServer(dbServer({ mysqlVersion: '5.6' }), [], 'web01').some((error) => error.field === 'mysqlVersion'));
+});
+
+test('скрытые по роли поля не проверяются', () => {
+    // У сервера без роли базы секция MySQL спрятана — её значения не блокируют сохранение.
+    assert.deepEqual(validateServer(serverWith({ mysqlVersion: '5.6', performanceSchema: 'включена' }, 'web01', ['web']), [], 'web01'), []);
+    // У сервера без роли web поле URL спрятано.
+    assert.deepEqual(validateServer(serverWith({ siteUrl: 'dixy.ru' }, 'db02', ['db']), [], 'db02'), []);
+    // master/slave — тоже роли базы.
+    assert.ok(
+        validateServer(serverWith({ mysqlVersion: '5.6' }, 'db02', ['slave']), [], 'db02').some(
+            (error) => error.field === 'mysqlVersion'
+        )
+    );
+});
+
+test('видимые поля по-прежнему проверяются', () => {
+    assert.ok(validateServer(serverWith({ siteUrl: 'dixy.ru' }, 'web01', ['web']), [], 'web01').some((error) => error.field === 'siteUrl'));
+    // Роли не выбраны — считаем, что поля ещё могут понадобиться, и проверяем.
+    assert.ok(validateServer(serverWith({ siteUrl: 'dixy.ru' }, 'web01', null), [], 'web01').some((error) => error.field === 'siteUrl'));
+});
+
+test('порт SSH, URL и дополнительные логи проверяются', () => {
+    assert.deepEqual(validateServer(serverWith({ sshPort: '22' }), [], 'web01'), []);
+    assert.ok(validateServer(serverWith({ sshPort: '70000' }), [], 'web01').some((error) => error.field === 'sshPort'));
+    assert.deepEqual(validateServer(serverWith({ siteUrl: 'https://dixy.ru' }), [], 'web01'), []);
+    assert.ok(validateServer(serverWith({ siteUrl: 'dixy.ru' }), [], 'web01').some((error) => error.field === 'siteUrl'));
+    assert.ok(
+        validateServer(serverWith({ extraLogs: [{ label: 'php-fpm', path: '' }] }), [], 'web01').some(
+            (error) => error.field === 'extraLogs'
+        )
+    );
 });
 
 test('секреты блокируются', () => {
-    const errors = validateServer(serverWith({ ssh: 'opsagent / 22 / password=secret' }), [], 'web01');
+    const errors = validateServer(serverWith({ sshKeyPath: 'password=secret' }), [], 'web01');
     assert.ok(errors.some((error) => /секрет/i.test(error.message)));
 });
 

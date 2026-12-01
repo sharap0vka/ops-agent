@@ -205,6 +205,13 @@
             async readCatalogBackup() {
                 return { ok: false, code: 'BACKUP_FAILED', message: 'в браузере резервные копии недоступны' };
             },
+            async checkHost() {
+                return {
+                    ok: false,
+                    code: 'UNAVAILABLE',
+                    message: 'Проверка доступна только в настольной версии'
+                };
+            },
             async readLegacyInventory(handle) {
                 const result = await this.readCatalogFile(handle, LEGACY_REL);
                 return result.ok ? { ok: true, text: result.text } : result;

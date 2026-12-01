@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::catalog::{self, BackupInfo, CatalogScan};
-use crate::{config, save};
+use crate::{config, hostcheck, save};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,6 +108,14 @@ pub fn read_catalog_backup(root: String, rel: String, name: String) -> Result<St
 #[tauri::command]
 pub fn read_legacy_inventory(root: String) -> Result<String, String> {
     catalog::read_legacy_inventory(&root)
+}
+
+#[tauri::command]
+pub async fn check_host(host: String) -> Result<Value, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || hostcheck::check_host(&host))
+        .await
+        .map_err(|error| format!("проверка хоста не выполнилась: {error}"))?;
+    serde_json::to_value(result).map_err(|error| format!("не удалось собрать результат: {error}"))
 }
 
 #[tauri::command]

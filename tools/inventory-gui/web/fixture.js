@@ -12,14 +12,14 @@ servers:
     os: CentOS 9 / BitrixVM
     ssh: opsagent / 22 / ssh-agent
     site_url: https://example.ru/
-    nginx_access: /var/log/nginx/access.log
-    nginx_error: /var/log/nginx/error.log
+    nginx_access: "TODO(user): nginx access log"
+    nginx_error: "TODO(user): nginx error log"
     nginx_log_format: main с request_time
     mod_php: да
     apache_access: /var/log/httpd/access_log
     apache_error: /var/log/httpd/error_log
     apache_log_format: combined с %D
-    php_error: /var/log/php/error.log
+    php_error: "TODO(user): PHP error log"
     mysql_slow: /var/log/mysql/slow.log
     mysql_version: 8.0.36
     performance_schema: ON
@@ -33,8 +33,8 @@ servers:
     roles: [db, master]
     os: CentOS 9
     ssh: opsagent / 22 / ssh-agent
-    site_url: "TODO(user): URL сайта"
-    nginx_access: "TODO(user): nginx access log"
+    site_url: "https://old.example.ru/"
+    nginx_access: /opt/site/logs/access.log
     nginx_error: "TODO(user): nginx error log"
     nginx_log_format: "TODO(user): nginx log_format"
     mod_php: нет
@@ -360,6 +360,12 @@ tags: [ops-report]
                 dataDir: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\ops-agent-inventory',
                 logPath: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\ops-agent-inventory\\\\startup.log'
             };
+        },
+        async checkHost(host) {
+            if (String(host).includes('fail')) {
+                return { ok: true, resolved: false, addresses: [], ping: false, rttMs: null, error: 'не удалось разрешить имя' };
+            }
+            return { ok: true, resolved: true, addresses: ['10.10.2.15'], ping: true, rttMs: 4, error: null };
         },
         async pickCatalog() {
             return null;

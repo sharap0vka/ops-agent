@@ -15,8 +15,7 @@
      * комментарии. Незнакомые строки записи сохраняются как есть.
      */
 
-    const { FIELDS, isTodo, todoFor, fieldByYaml, defaultFields } = Schema;
-
+    const { FIELDS, isTodo, todoFor, fieldByYaml, defaultFields, splitSsh, normalizeLogs, formatLogLine } = Schema;
     const DEFAULT_HEADER = [
         '# Реестр серверов ops-agent.',
         '# Неизвестное значение — строка, начинающаяся с "TODO(user):".',
@@ -167,6 +166,34 @@
         return { value: values };
     }
 
+    function parseLogs(raw) {
+        const text = String(raw == null ? '' : raw).trim();
+        if (text === '' || text === 'null' || text === '~') return { value: [] };
+        if (text[0] !== '[') return { error: 'ожидался inline-массив дополнительных логов' };
+        const end = text.lastIndexOf(']');
+        if (end === -1) return { error: 'незакрытый массив дополнительных логов' };
+        const rest = text.slice(end + 1).trim();
+        if (rest !== '' && !rest.startsWith('#')) return { error: 'лишний текст после массива дополнительных логов' };
+        const split = splitInlineArray(text.slice(1, end));
+        if (split.error) return split;
+        const values = [];
+        for (const item of split.items) {
+            if (item === '') continue;
+            const parsed = parseScalar(item);
+            if (parsed.error) return parsed;
+            if (parsed.value === '') continue;
+            const equals = parsed.value.indexOf('=');
+            if (equals === -1) {
+                return { error: `дополнительный лог должен быть в виде "название = путь": ${parsed.value}` };
+            }
+            if (parsed.value.slice(0, equals).trim() === '' || parsed.value.slice(equals + 1).trim() === '') {
+                return { error: `у дополнительного лога нужны название и путь: ${parsed.value}` };
+            }
+            values.push(parsed.value);
+        }
+        return { value: values };
+    }
+
     function parse(raw) {
         if (typeof raw !== 'string') throw new TypeError('ожидался текст файла');
         const bom = raw.charCodeAt(0) === 0xfeff;
@@ -246,7 +273,7 @@
             const itemMatch = line.match(/^(\s*)-\s+(.*)$/);
             if (itemMatch && itemMatch[1].length === 2) {
                 const rest = itemMatch[2].trim();
-                current = { name: '', roles: null, fields: defaultFields(), extra: [], line: lineNo };
+                current = { name: '', roles: null, fields: defaultFields(), extra: [], line: lineNo, legacySsh: null, sshKeys: new Set() };
                 currentKeys = new Set();
                 servers.push(current);
                 const nameMatch = rest.match(/^name\s*:\s*(.*)$/);
@@ -274,11 +301,18 @@
             const kv = line.match(/^\s+([A-Za-z0-9_]+)\s*:\s*(.*)$/);
             if (kv) {
                 const yamlKey = kv[1];
+                if (yamlKey === 'ssh') {
+                    const parsed = parseScalar(kv[2]);
+                    if (parsed.error) issues.push({ line: lineNo, message: parsed.error });
+                    current.legacySsh = parsed.value;
+                    continue;
+                }
                 const field = fieldByYaml(yamlKey);
                 if (!field) {
                     current.extra.push(line);
                     continue;
                 }
+                if (field.group === 'ssh') current.sshKeys.add(yamlKey);
                 if (currentKeys.has(yamlKey)) {
                     issues.push({ line: lineNo, message: `ключ ${yamlKey} повторяется` });
                     continue;
@@ -288,6 +322,10 @@
                     const parsed = parseRoles(kv[2]);
                     if (parsed.error) issues.push({ line: lineNo, message: parsed.error });
                     current.roles = parsed.value == null ? null : parsed.value;
+                } else if (field.kind === 'logs') {
+                    const parsed = parseLogs(kv[2]);
+                    if (parsed.error) issues.push({ line: lineNo, message: parsed.error });
+                    current.fields[field.key] = parsed.value || [];
                 } else {
                     const parsed = parseScalar(kv[2]);
                     if (parsed.error) issues.push({ line: lineNo, message: parsed.error });
@@ -311,9 +349,25 @@
         if (!serversSeen) issues.push({ line: lines.length, message: 'нет секции servers:' });
 
         for (const server of servers) {
+            if (server.legacySsh != null) {
+                if (server.sshKeys && server.sshKeys.size === 0) {
+                    const split = splitSsh(server.legacySsh);
+                    for (const [key, value] of Object.entries(split)) server.fields[key] = value;
+                } else if (String(server.legacySsh).trim() !== '') {
+                    server.extra.push(`    # ssh: ${server.legacySsh}`);
+                }
+            }
+            delete server.legacySsh;
+            delete server.sshKeys;
             for (const field of FIELDS) {
                 if (field.key === 'roles') continue;
-                if (typeof server.fields[field.key] !== 'string') server.fields[field.key] = '';
+                if (field.kind === 'logs') {
+                    if (!Array.isArray(server.fields[field.key])) server.fields[field.key] = [];
+                    continue;
+                }
+                const raw = server.fields[field.key];
+                if (typeof raw !== 'string') server.fields[field.key] = '';
+                else server.fields[field.key] = resolveFieldValue(field, raw);
             }
             if (!Array.isArray(server.roles) && server.roles !== null) server.roles = null;
         }
@@ -346,6 +400,7 @@
         if (/^[-?:,[\]{}#&*!|>'"%@`]/.test(text)) return false;
         if (/:\s|#/.test(text)) return false;
         if (/\s#/.test(text)) return false;
+        if (/^[+-]?(\d+|\d*\.\d+)$/.test(text)) return false;
         return /^[A-Za-zА-Яа-яЁё0-9_./@+(), -]+$/.test(text);
     }
 
@@ -382,9 +437,17 @@
                     lines.push(`    ${field.yaml}: ${emitRoles(server, field)}`);
                     continue;
                 }
+                if (field.kind === 'logs') {
+                    const list = normalizeLogs(server.fields ? server.fields[field.key] : []);
+                    const items = list
+                        .filter((item) => item.label !== '' && item.path !== '')
+                        .map((item) => emitScalar(formatLogLine(item)));
+                    lines.push(`    ${field.yaml}: [${items.join(', ')}]`);
+                    continue;
+                }
                 const raw = server.fields ? server.fields[field.key] : '';
-                const value = typeof raw === 'string' && raw.trim() !== '' ? raw : todoFor(field);
-                lines.push(`    ${field.yaml}: ${emitScalar(value)}`);
+                const value = resolveFieldValue(field, raw);
+                lines.push(`    ${field.yaml}: ${emitScalar(value.trim() !== '' ? value : todoFor(field))}`);
             }
             for (const extra of Array.isArray(server.extra) ? server.extra : []) {
                 if (String(extra).trim() !== '') lines.push(extra);
@@ -405,6 +468,18 @@
         return text === '' || isTodo(text);
     }
 
+    /**
+     * Значение поля для реестра: у полей с `defaultOnMissing` (стандартные пути
+     * логов) пустое значение или TODO(user) заменяется значением по умолчанию —
+     * так `TODO(user): nginx access log` не переживает сохранение, а форма и YAML
+     * показывают то, что реально стоит на BitrixVM. Остальные поля сохраняют TODO(user).
+     */
+    function resolveFieldValue(field, raw) {
+        const value = typeof raw === 'string' ? raw : '';
+        if (field.defaultOnMissing && typeof field.default === 'string' && isUnknownValue(value)) return field.default;
+        return value;
+    }
+
     function todoCount(server) {
         let count = 0;
         for (const field of FIELDS) {
@@ -412,7 +487,9 @@
                 if (!Array.isArray(server.roles) || server.roles.length === 0) count += 1;
                 continue;
             }
-            if (isUnknownValue(server.fields ? server.fields[field.key] : '')) count += 1;
+            if (field.kind === 'logs') continue;
+            const value = resolveFieldValue(field, server.fields ? server.fields[field.key] : '');
+            if (isUnknownValue(value)) count += 1;
         }
         return count;
     }
@@ -429,6 +506,7 @@
         todoCount,
         filledCount,
         isUnknownValue,
+        resolveFieldValue,
         parseScalar,
         emitScalar,
         detectEol

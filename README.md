@@ -8,7 +8,7 @@
 
 | Путь | Что это |
 |---|---|
-| `ops-agent/` | продукт: `RULES.md`, `servers/inventory.yaml`, шаблон отчёта, скрипты, плейбуки |
+| `ops-agent/` | продукт: `RULES.md`, шаблон реестра `servers/inventory.example.yaml` (локальный `servers/inventory.yaml` в git не попадает), шаблон отчёта, скрипты, плейбуки |
 | `tools/inventory-gui/` | Tauri-консоль каталога: серверы, плейбуки, шаблоны, инструкции, проверки, история |
 | `docs/ops-agent-spec.md` | исходное задание |
 | `docs/dev-notes.md` | карта репозитория, состояние, отложенные решения |

@@ -31,6 +31,14 @@
             getConfig: () => call('get_config'),
             setConfig: (patch) => call('set_config', { patch }),
             getDiagnostics: () => call('get_diagnostics'),
+            checkHost: async (host) => {
+                try {
+                    const result = await call('check_host', { host });
+                    return Object.assign({ ok: true }, result);
+                } catch (error) {
+                    return { ok: false, code: 'CHECK_FAILED', message: normalizeError(error) };
+                }
+            },
             pickCatalog: () => call('pick_catalog'),
             scanCatalog: async (root) => {
                 try {

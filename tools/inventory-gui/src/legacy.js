@@ -10,7 +10,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (Schema, Markdown, Yaml) {
     'use strict';
 
-    const { FIELDS, isTodo, todoFor, defaultFields } = Schema;
+    const { FIELDS, isTodo, todoFor, defaultFields, splitSsh } = Schema;
 
     function stripTicks(value) {
         return Markdown.stripTicks(value);
@@ -36,6 +36,10 @@
 
         for (const field of FIELDS) {
             if (field.key === 'roles') continue;
+            if (field.kind === 'logs') {
+                fields[field.key] = [];
+                continue;
+            }
             const raw = legacy.fields[field.key];
             if (raw === undefined) {
                 fields[field.key] = todoFor(field);
@@ -44,6 +48,10 @@
             const value = stripTicks(raw);
             if (value === '' || isTodo(value)) fields[field.key] = todoFor(field);
             else fields[field.key] = value;
+        }
+
+        if (legacy.fields.ssh !== undefined) {
+            Object.assign(fields, splitSsh(stripTicks(legacy.fields.ssh)));
         }
 
         for (const line of legacy.extraLines || []) {

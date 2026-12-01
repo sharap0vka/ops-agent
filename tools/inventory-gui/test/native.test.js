@@ -15,7 +15,7 @@ function withInvoke(handler) {
 }
 
 test('вызовы команд каталога идут с ожидаемыми аргументами', async () => {
-    const { native, calls } = withInvoke((command) => {
+    const { native, calls } = withInvoke((command, args) => {
         if (command === 'init_config') return { config: { lastRoot: 'C:\\repo\\ops-agent' } };
         if (command === 'pick_catalog') return null;
         if (command === 'scan_catalog') return { root: 'C:\\repo\\ops-agent', files: [] };
@@ -24,6 +24,7 @@ test('вызовы команд каталога идут с ожидаемым�
         if (command === 'list_catalog_backups') return [{ name: 'RULES.md.bak-1', bytes: 1, modified: 1 }];
         if (command === 'read_catalog_backup') return 'old';
         if (command === 'read_legacy_inventory') return 'legacy';
+        if (command === 'check_host') return { host: args.host, resolved: true, addresses: ['10.0.0.1'], ping: true, rttMs: 4 };
         if (command === 'get_diagnostics') return { version: '0.1.0' };
         throw new Error(`неожиданная команда: ${command}`);
     });
@@ -42,7 +43,10 @@ test('вызовы команд каталога идут с ожидаемым�
     await native.listCatalogBackups('C:\\repo\\ops-agent', 'RULES.md');
     await native.readCatalogBackup('C:\\repo\\ops-agent', 'RULES.md', 'RULES.md.bak-1');
     await native.readLegacyInventory('C:\\repo\\ops-agent');
+    const host = await native.checkHost('srv-pd-tst-dca.dixy.local');
     await native.getDiagnostics();
+    assert.equal(host.ok, true);
+    assert.equal(host.resolved, true);
 
     assert.deepEqual(
         calls.map((call) => call.command),
@@ -55,9 +59,11 @@ test('вызовы команд каталога идут с ожидаемым�
             'list_catalog_backups',
             'read_catalog_backup',
             'read_legacy_inventory',
+            'check_host',
             'get_diagnostics'
         ]
     );
+    assert.deepEqual(calls[8].args, { host: 'srv-pd-tst-dca.dixy.local' });
     assert.deepEqual(calls[2].args, { root: 'C:\\repo\\ops-agent' });
     assert.deepEqual(calls[3].args, { root: 'C:\\repo\\ops-agent', rel: 'RULES.md' });
     assert.deepEqual(calls[4].args, {

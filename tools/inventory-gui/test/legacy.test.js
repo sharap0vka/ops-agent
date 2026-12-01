@@ -42,6 +42,9 @@ test('convert переносит поля, роли и TODO', () => {
     assert.deepEqual(doc.servers.map((server) => server.name), ['web01', 'db02']);
     assert.deepEqual(doc.servers[0].roles, ['web', 'db']);
     assert.equal(doc.servers[0].fields.fqdn, 'web01.example.ru');
+    assert.equal(doc.servers[0].fields.sshUser, 'opsagent');
+    assert.equal(doc.servers[0].fields.sshPort, '22');
+    assert.equal(doc.servers[0].fields.sshKeyPath, 'ssh-agent');
     assert.equal(doc.servers[0].fields.nginxAccess, '/var/log/nginx/access.log');
     assert.equal(doc.servers[1].roles, null);
     assert.equal(doc.servers[1].fields.mysqlVersion, '8.0.36');

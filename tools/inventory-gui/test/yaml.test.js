@@ -75,8 +75,8 @@ test('BOM и CRLF сохраняются', () => {
 test('todoCount и filledCount считают роли и поля', () => {
     const doc = parse(fixture());
     const server = doc.servers[0];
-    assert.equal(todoCount(server), FIELDS.length - 7);
-    assert.equal(filledCount(server), 7);
+    assert.equal(todoCount(server), 13);
+    assert.equal(filledCount(server), 12);
 });
 
 test('ошибки разбора: нет version, нет servers, вложенность', () => {
@@ -92,11 +92,45 @@ test('дубли имён видны', () => {
     assert.deepEqual(doc.duplicateNames, ['web01']);
 });
 
-test('пустая запись получает дефолтные TODO', () => {
+test('пустая запись получает TODO, а не дефолты формы', () => {
     const doc = parse('version: 1\nservers:\n  - name: empty\n');
     assert.equal(doc.issues.length, 0);
-    assert.equal(todoCount(doc.servers[0]), FIELDS.length);
+    assert.equal(todoCount(doc.servers[0]), FIELDS.length - 1 - 3);
     assert.equal(doc.servers[0].fields.notes, 'TODO(user): Примечания');
+    assert.equal(doc.servers[0].fields.os, 'TODO(user): ОС');
+    assert.equal(doc.servers[0].fields.mysqlVersion, 'TODO(user): Версия MySQL/Percona');
+    assert.deepEqual(doc.servers[0].fields.extraLogs, []);
+});
+
+test('стандартные пути логов подставляются вместо TODO(user)', () => {
+    const doc = parse('version: 1\nservers:\n  - name: web01\n    nginx_access: "TODO(user): nginx access log"\n    php_error: ""\n');
+    assert.equal(doc.issues.length, 0);
+    assert.equal(doc.servers[0].fields.nginxAccess, '/var/log/nginx/access.log');
+    assert.equal(doc.servers[0].fields.phpError, '/var/log/php/exception.log');
+    // Поле без ключа в YAML тоже получает стандартный путь.
+    assert.equal(doc.servers[0].fields.nginxError, '/var/log/nginx/error.log');
+    const out = serialize(doc);
+    assert.doesNotMatch(out, /nginx_access: "TODO/);
+    assert.match(out, /nginx_access: \/var\/log\/nginx\/access\.log/);
+    assert.match(out, /php_error: \/var\/log\/php\/exception\.log/);
+});
+
+test('нестандартный путь лога сохраняется как есть', () => {
+    const doc = parse('version: 1\nservers:\n  - name: web01\n    nginx_access: /opt/site/logs/access.log\n');
+    assert.equal(doc.servers[0].fields.nginxAccess, '/opt/site/logs/access.log');
+    assert.match(serialize(doc), /nginx_access: \/opt\/site\/logs\/access\.log/);
+});
+
+test('дефолт не подставляется полям без defaultOnMissing', () => {
+    const doc = parse('version: 1\nservers:\n  - name: web01\n    site_url: "TODO(user): URL сайта"\n');
+    assert.equal(doc.servers[0].fields.siteUrl, 'TODO(user): URL сайта');
+});
+
+test('пустой сервер формы получает дефолты ОС и MySQL', () => {
+    const server = emptyServer();
+    assert.equal(server.fields.os, 'CentOS 9 (BitrixVM)');
+    assert.equal(server.fields.mysqlVersion, '8.0');
+    assert.deepEqual(server.fields.extraLogs, []);
 });
 
 test('пустой сервер из схемы сериализуется', () => {
@@ -104,4 +138,58 @@ test('пустой сервер из схемы сериализуется', () 
     const out = serialize(doc);
     assert.match(out, /name: ""/);
     assert.match(out, /roles: "TODO\(user\): Роли"/);
+    assert.match(out, /extra_logs: \[\]/);
+});
+
+test('extra_logs читается и пишется inline-массивом', () => {
+    const text = [
+        'version: 1',
+        'servers:',
+        '  - name: web01',
+        '    extra_logs: ["php-fpm = /var/log/php-fpm/error.log", "cron = /var/log/cron"]'
+    ].join('\n');
+    const doc = parse(text);
+    assert.equal(doc.issues.length, 0, JSON.stringify(doc.issues));
+    assert.deepEqual(doc.servers[0].fields.extraLogs, ['php-fpm = /var/log/php-fpm/error.log', 'cron = /var/log/cron']);
+    const again = parse(serialize(doc));
+    assert.deepEqual(again.servers[0].fields.extraLogs, doc.servers[0].fields.extraLogs);
+});
+
+test('extra_logs без знака равенства — ошибка разбора', () => {
+    const doc = parse('version: 1\nservers:\n  - name: web01\n    extra_logs: ["php-fpm"]\n');
+    assert.ok(doc.issues.some((issue) => /название = путь/.test(issue.message)));
+});
+
+test('старый ssh мигрирует в три ключа', () => {
+    const doc = parse('version: 1\nservers:\n  - name: web01\n    ssh: "opsagent / 22 / ssh-agent"\n');
+    assert.equal(doc.servers[0].fields.sshUser, 'opsagent');
+    assert.equal(doc.servers[0].fields.sshPort, '22');
+    assert.equal(doc.servers[0].fields.sshKeyPath, 'ssh-agent');
+    const out = serialize(doc);
+    assert.match(out, /ssh_user: opsagent/);
+    assert.match(out, /ssh_port: "22"/);
+    assert.match(out, /ssh_key_path: ssh-agent/);
+    assert.doesNotMatch(out, /^    ssh:/m);
+});
+
+test('старый ssh из одной части заполняет только пользователя', () => {
+    const doc = parse('version: 1\nservers:\n  - name: web01\n    ssh: opsagent\n');
+    assert.equal(doc.servers[0].fields.sshUser, 'opsagent');
+    assert.match(doc.servers[0].fields.sshPort, /TODO\(user\)/);
+    assert.match(doc.servers[0].fields.sshKeyPath, /TODO\(user\)/);
+});
+
+test('старый ssh из двух частей различает порт и ключ', () => {
+    const withPort = parse('version: 1\nservers:\n  - name: web01\n    ssh: "opsagent / 22"\n');
+    assert.equal(withPort.servers[0].fields.sshPort, '22');
+    const withKey = parse('version: 1\nservers:\n  - name: web01\n    ssh: "opsagent / ~/.ssh/id_ed25519"\n');
+    assert.equal(withKey.servers[0].fields.sshKeyPath, '~/.ssh/id_ed25519');
+});
+
+test('старый ssh сохраняется комментарием, если есть новые ключи', () => {
+    const doc = parse(
+        'version: 1\nservers:\n  - name: web01\n    ssh: "opsagent / 22 / ssh-agent"\n    ssh_user: other\n'
+    );
+    assert.equal(doc.servers[0].fields.sshUser, 'other');
+    assert.ok(doc.servers[0].extra.some((line) => /# ssh:/.test(line)));
 });

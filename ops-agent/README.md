@@ -10,7 +10,8 @@
 |---|---|
 | `AGENTS.md` | Указатель на `RULES.md` с границами области действия |
 | `RULES.md` | Правила агента: роль, запреты, белый список команд, доказательность, отчётность |
-| `servers/inventory.yaml` | Реестр серверов: пути логов, SSH-параметры, версии MySQL |
+| `servers/inventory.example.yaml` | Шаблон реестра: только структура и `TODO(user)`, без данных |
+| `servers/inventory.yaml` | Рабочий реестр серверов: пути логов, SSH-параметры, версии MySQL. Локальный файл, в git не попадает |
 | `templates/report.md` | Шаблон отчёта с frontmatter для Obsidian |
 | `scripts/run-remote.ps1` | Запуск bash-скрипта на сервере по SSH |
 | `scripts/setup-reports-link.ps1` | Связь `reports/` с хранилищем Obsidian (запускает пользователь) |
@@ -49,7 +50,7 @@ PHP на площадке работает как модуль Apache (mod_php):
 
 ## С нуля до первого отчёта
 
-1. Откройте `servers/inventory.yaml` и заполните запись сервера реальными значениями вместо `TODO(user)`. Удобнее делать это в GUI-редакторе. Без записи в YAML агент откажется работать с сервером.
+1. Скопируйте `servers/inventory.example.yaml` в `servers/inventory.yaml` и заполните запись сервера реальными значениями вместо `TODO(user)`. Удобнее делать это в GUI-редакторе. Файл `servers/inventory.yaml` — локальный: в git лежит только шаблон, поэтому на чистом клоне его нет, и приложение пишет «В каталоге нет servers/inventory.yaml. Создайте его вручную или перенесите старый Markdown»; без записи в YAML агент откажется работать с сервером. Сам реестр с реальными серверами не коммитьте — он исключён через `.gitignore`.
 2. Настройте связь с Obsidian:
    ```powershell
    .\scripts\setup-reports-link.ps1 -VaultPath "D:\Obsidian\Work" -WhatIf
@@ -81,15 +82,18 @@ PHP на площадке работает как модуль Apache (mod_php):
 
 ## Как добавить сервер
 
-Добавьте в `servers/inventory.yaml` запись `servers` с тем же набором ключей, что у остальных серверов. Неизвестное оставляйте как `TODO(user)`. Ключи и пароли в реестр не пишутся — только место, где лежит ключ. Запись должна начинаться с `- name: <имя>`; это имя используется в `run-remote.ps1`.
+Добавьте в `servers/inventory.yaml` запись `servers` с тем же набором ключей, что у остальных серверов. Если файла нет, создайте его копией `servers/inventory.example.yaml`. Неизвестное оставляйте как `TODO(user)`. Ключи и пароли в реестр не пишутся — только место, где лежит ключ. Запись должна начинаться с `- name: <имя>`; это имя используется в `run-remote.ps1`.
 
 ```yaml
 servers:
   - name: web01
     roles: [web, db]
-    os: CentOS 9
-    ssh: opsagent / 22 / ssh-agent
+    os: CentOS 9 (BitrixVM)
+    ssh_user: opsagent
+    ssh_port: "22"
+    ssh_key_path: ssh-agent
     nginx_access: /var/log/nginx/access.log
+    log_rotation: access.log / access.log-YYYYMMDD / access.log-YYYYMMDD.gz
     mysql_version: "8.0"
 ```
 

@@ -1,0 +1,32 @@
+# Шаблон реестра серверов ops-agent. Данных здесь нет — только структура.
+# Скопируйте файл в inventory.yaml и заполните значения вместо "TODO(user):".
+# Неизвестное значение — строка, начинающаяся с "TODO(user):".
+# Секреты не хранятся: только место, где лежит ключ.
+version: 1
+servers:
+  - name: example-web01
+    fqdn: "TODO(user): FQDN"
+    roles: [web]
+    os: "TODO(user): ОС"
+    ssh_user: "TODO(user): SSH-пользователь"
+    ssh_port: "TODO(user): SSH-порт"
+    ssh_key_path: "TODO(user): Где живёт ключ"
+    site_url: "TODO(user): URL сайта"
+    nginx_access: /var/log/nginx/access.log
+    nginx_error: /var/log/nginx/error.log
+    nginx_log_format: "TODO(user): Формат access-лога nginx"
+    mod_php: "TODO(user): PHP работает как Apache mod_php"
+    apache_access: "TODO(user): Apache access log"
+    apache_error: "TODO(user): Apache error log"
+    apache_log_format: "TODO(user): Формат Apache LogFormat"
+    php_error: /var/log/php/exception.log
+    log_rotation: "TODO(user): Схема ротации логов"
+    extra_logs: []
+    mysql_version: "TODO(user): Версия MySQL/Percona"
+    performance_schema: "TODO(user): performance_schema (сбор диагностики)"
+    mysql_slow: "TODO(user): MySQL slow log"
+    mysql_options_file: "TODO(user): Файл доступа к MySQL (my.cnf)"
+    backup_dir: "TODO(user): Каталог резервных копий"
+    cron_source: "TODO(user): Источник cron"
+    table_prefix: "TODO(user): Префикс таблиц Bitrix"
+    notes: "TODO(user): Примечания"
