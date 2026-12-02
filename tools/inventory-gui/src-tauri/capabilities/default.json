@@ -1,6 +1,0 @@
-{
-  "identifier": "default",
-  "description": "Главное окно редактора реестра",
-  "windows": ["main"],
-  "permissions": ["core:default"]
-}

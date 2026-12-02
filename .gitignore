@@ -11,6 +11,6 @@ reports/*
 *.tmp
 # Реестр с реальными серверами: в git — только шаблон servers/inventory.example.yaml
 ops-agent/servers/inventory.yaml
-# Резервные копии, которые консоль создаёт при сохранении реестра и документов
+# Резервные копии рядом с файлами каталога
 *.bak-[0-9]*
 Thumbs.db

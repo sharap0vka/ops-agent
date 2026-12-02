@@ -1,6 +1,6 @@
 # Спецификация: каталог `ops-agent` для read-only анализа серверов
 
-> Историческое исходное задание. Актуальный формат реестра — `servers/inventory.yaml` (см. `openspec/specs/server-inventory` и `openspec/changes/redesign-catalog-console`). Упоминания `inventory.md` ниже оставлены как история решения.
+> Историческое исходное задание. Актуальная структура каталога — `openspec/specs/` (скиллы, субагенты, один `AGENTS.md`, YAML-реестр). Плейбуки и GUI-консоль сняты change `replace-playbooks-with-skills`. Упоминания `playbooks/`, `inventory.md` и консоли ниже оставлены как история решения.
 
 ## 0. Как работать с этим документом
 

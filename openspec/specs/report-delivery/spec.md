@@ -22,7 +22,7 @@
 
 #### Scenario: Отчёт по проверке Bitrix
 
-- **WHEN** выполняется плейбук `bitrix-agents-cron`
+- **WHEN** выполняется скилл `bitrix-agents-cron`
 - **THEN** отчёт сохраняется как `YYYY-MM-DD_<server>_bitrix-agents-cron.md`
 
 ### Requirement: Существующий отчёт не перезаписывается
