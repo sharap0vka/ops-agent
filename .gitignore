@@ -1,16 +1,20 @@
-# Локальная память DSH и служебные файлы
-.dsh-project-memory/
-.tmp-test/
-# Отчёты и секреты (у рантайм-каталога свой .gitignore, этот — на случай копирования)
+# Отчёты: каталог наполняется на рабочей машине, .gitkeep держит его в git
 reports/*
+!reports/.gitkeep
+
+# Секреты и локальные данные
 *.log
 *.pem
 *.key
 *.my.cnf
 .env
 *.tmp
-# Реестр с реальными серверами: в git — только шаблон servers/inventory.example.yaml
-ops-agent/servers/inventory.yaml
-# Резервные копии рядом с файлами каталога
+
+# Реестр с реальными серверами остаётся локальным; в git — только шаблон
+servers/inventory.yaml
+
+# Локальная память DSH, кэш индекса кода, временные файлы и резервные копии
+.dsh-project-memory/
+.codegraph/
 *.bak-[0-9]*
 Thumbs.db

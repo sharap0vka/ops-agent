@@ -1,8 +1,0 @@
-* text=auto
-
-# Bash и SQL уходят на Linux-серверы, поэтому хранятся с LF
-*.sh text eol=lf
-*.sql text eol=lf
-
-*.md text
-*.ps1 text
